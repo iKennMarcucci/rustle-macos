@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>es</string>
+	</array>
+	<key>CFBundleDisplayName</key>
+	<string>Rustle</string>
+	<key>CFBundleName</key>
+	<string>Rustle</string>
+	<key>CFBundleExecutable</key>
+	<string>rustle</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.ikennmarcucci.Rustle</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSAppSleepDisabled</key>
+	<true/>
+	<key>NSQuitAlwaysKeepsWindows</key>
+	<false/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in Rustle wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in Rustle wants to use the microphone.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in Rustle wants to control another application.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A program running in Rustle wants to access your contacts.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A program running in Rustle wants to access your calendars.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>A program running in Rustle wants to access your reminders.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program running in Rustle wants to access your photo library.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A program running in Rustle wants to access your location.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A program running in Rustle wants to use Bluetooth.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in Rustle wants to access devices on your local network.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>A program running in Rustle wants to access your Desktop folder.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>A program running in Rustle wants to access your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>A program running in Rustle wants to access your Downloads folder.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>A program running in Rustle wants to access a removable volume.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>A program running in Rustle wants to access a network volume.</string>
+</dict>
+</plist>
