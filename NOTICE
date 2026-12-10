@@ -1,0 +1,28 @@
+Rustle
+Copyright (c) 2026 Kenn Marcucci
+Licensed under either of MIT or Apache-2.0, at your option.
+
+This product includes or depends on third-party software:
+
+GPUI
+  Copyright Zed Industries, Inc.
+  Licensed under the Apache License, Version 2.0.
+  https://github.com/zed-industries/gpui
+
+alacritty_terminal and vte
+  Copyright The Alacritty Project Contributors.
+  Licensed under the Apache License, Version 2.0 (alacritty_terminal) and
+  Apache-2.0 OR MIT (vte).
+  https://github.com/alacritty/alacritty
+
+JetBrains Mono
+  Copyright 2020 The JetBrains Mono Project Authors.
+  Licensed under the SIL Open Font License, Version 1.1.
+  https://github.com/JetBrains/JetBrainsMono
+
+Fig autocomplete specs (converted data)
+  Copyright (c) 2021 Hercules Labs Inc. (Fig).
+  Licensed under the MIT License.
+  https://github.com/withfig/autocomplete
+
+Full license texts of all Rust dependencies are listed by `cargo xtask licenses`.
