@@ -159,6 +159,19 @@ pub enum Text {
     Layout,
     ShowSidebar,
     HideSidebar,
+    CloseSession,
+    ClearBuffer,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
+    FrameStats,
+    SessionEnded,
+    ExitCode,
+    Restart,
+    SpawnFailed,
+    OpenLink,
+    CopyLink,
+    MenuTerminal,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -270,6 +283,19 @@ fn english(key: Text) -> &'static str {
         Text::Layout => "Layout",
         Text::ShowSidebar => "Show sidebar",
         Text::HideSidebar => "Hide sidebar",
+        Text::CloseSession => "Close Session",
+        Text::ClearBuffer => "Clear Buffer",
+        Text::ZoomIn => "Bigger",
+        Text::ZoomOut => "Smaller",
+        Text::ActualSize => "Default Size",
+        Text::FrameStats => "Frame Stats",
+        Text::SessionEnded => "Session ended",
+        Text::ExitCode => "exit code",
+        Text::Restart => "Restart",
+        Text::SpawnFailed => "Couldn't start the shell",
+        Text::OpenLink => "Open Link",
+        Text::CopyLink => "Copy Link",
+        Text::MenuTerminal => "Terminal",
     }
 }
 
@@ -367,6 +393,19 @@ fn spanish(key: Text) -> &'static str {
         Text::Layout => "Distribución",
         Text::ShowSidebar => "Mostrar barra lateral",
         Text::HideSidebar => "Ocultar barra lateral",
+        Text::CloseSession => "Cerrar sesión",
+        Text::ClearBuffer => "Limpiar búfer",
+        Text::ZoomIn => "Aumentar",
+        Text::ZoomOut => "Reducir",
+        Text::ActualSize => "Tamaño predeterminado",
+        Text::FrameStats => "Estadísticas de fotogramas",
+        Text::SessionEnded => "Sesión terminada",
+        Text::ExitCode => "código de salida",
+        Text::Restart => "Reiniciar",
+        Text::SpawnFailed => "No se pudo iniciar la shell",
+        Text::OpenLink => "Abrir enlace",
+        Text::CopyLink => "Copiar enlace",
+        Text::MenuTerminal => "Terminal",
     }
 }
 

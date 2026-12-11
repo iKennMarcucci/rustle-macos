@@ -5,12 +5,14 @@ use rustle_ui::input;
 use rustle_ui::state::{UiExt, set_click_muted, set_language_preference, set_theme_mode};
 
 use crate::gallery;
+use crate::terminal::{ClearBuffer, ResetZoom, ToggleFrameStats, ZoomIn, ZoomOut};
 
 actions!(
     rustle,
     [
         Quit,
         CloseWindow,
+        CloseSession,
         Minimize,
         ToggleSidebar,
         ShowSessions,
@@ -55,7 +57,8 @@ pub fn register(cx: &mut App) {
     cx.on_action(|_: &OpenGallery, cx: &mut App| gallery::open(cx));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-w", CloseSession, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-1", ShowSessions, None),
@@ -104,6 +107,7 @@ pub fn rebuild_menus(cx: &mut App) {
         Menu::new(cx.tr(Text::MenuFile)).items([
             MenuItem::action(cx.tr(Text::NewSession), NewSession),
             MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::CloseSession), CloseSession),
             MenuItem::action(cx.tr(Text::CloseWindow), CloseWindow),
         ]),
         Menu::new(cx.tr(Text::MenuEdit)).items([
@@ -118,9 +122,17 @@ pub fn rebuild_menus(cx: &mut App) {
                 input::SelectAll,
                 OsAction::SelectAll,
             ),
+            MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::ClearBuffer), ClearBuffer),
         ]),
         Menu::new(cx.tr(Text::MenuView)).items([
             MenuItem::action(cx.tr(Text::ToggleSidebar), ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::ZoomIn), ZoomIn),
+            MenuItem::action(cx.tr(Text::ZoomOut), ZoomOut),
+            MenuItem::action(cx.tr(Text::ActualSize), ResetZoom),
+            MenuItem::action(cx.tr(Text::FrameStats), ToggleFrameStats)
+                .checked(crate::terminal::TerminalSettings::get(cx).show_stats),
             MenuItem::separator(),
             MenuItem::submenu(
                 Menu::new(cx.tr(Text::Appearance)).items([

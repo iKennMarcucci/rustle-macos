@@ -2,24 +2,26 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity,
-    FocusHandle, FontWeight, IntoElement, ParentElement, Pixels, Render, Styled, Subscription,
-    Window, div, prelude::*, px,
+    FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 use rustle_core::i18n::Text;
+use rustle_core::ids::{IdAllocator, SessionId};
 use rustle_core::metrics::{CubicBezier, Motion, font_size, font_weight, size, spacing};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::icon::Icon;
 use rustle_ui::input::TextInput;
 use rustle_ui::layout::{ResizeDrag, ResizeHandle, clamp_panel};
-use rustle_ui::list::{EmptyState, TabSpec, TabStrip};
+use rustle_ui::list::{EmptyState, ListRow, Status, StatusDot, TabSpec, TabStrip};
 use rustle_ui::overlay::{ToastKind, ToastStack, toast_stack};
 use rustle_ui::state::{ToHsla, UiExt, UiState, appearance_of, set_system_appearance};
 
 use crate::actions::{
-    CloseWindow, Minimize, NewSession, ShowAlias, ShowControl, ShowJobs, ShowSessions,
-    ToggleSidebar,
+    CloseSession, CloseWindow, Minimize, NewSession, ShowAlias, ShowControl, ShowJobs,
+    ShowSessions, ToggleSidebar,
 };
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
+use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
 
 const SIDEBAR_DRAG: &str = "sidebar";
 
@@ -95,8 +97,17 @@ impl SidebarTab {
     }
 }
 
+struct Session {
+    id: SessionId,
+    pane: Entity<TerminalPane>,
+    _subscription: Subscription,
+}
+
 pub struct Workspace {
     focus: FocusHandle,
+    ids: IdAllocator,
+    sessions: Vec<Session>,
+    active: Option<SessionId>,
     tab: SidebarTab,
     sidebar_open: bool,
     sidebar_width: Pixels,
@@ -130,8 +141,11 @@ impl Workspace {
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
+        let mut workspace = Self {
             focus,
+            ids: IdAllocator::new(),
+            sessions: Vec::new(),
+            active: None,
             tab: SidebarTab::Sessions,
             sidebar_open: true,
             sidebar_width: px(size::SIDEBAR_DEFAULT),
@@ -139,7 +153,157 @@ impl Workspace {
             search,
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
+        };
+        workspace.new_session(window, cx);
+        workspace
+    }
+
+    /// Opens a session with a fresh login shell and focuses it.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.ids.next_session();
+        let pane = cx.new(|cx| TerminalPane::new(window, cx));
+        let subscription = cx.subscribe(&pane, |_, _, _: &PaneEvent, cx| cx.notify());
+        self.sessions.push(Session {
+            id,
+            pane,
+            _subscription: subscription,
+        });
+        self.activate(id, window, cx);
+    }
+
+    /// Shows a session and gives its terminal keyboard focus.
+    ///
+    /// # Arguments
+    /// * `id` - The session to show.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn activate(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return;
+        };
+        self.active = Some(id);
+        session.pane.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes a session, hanging up its shell, and shows a neighbor.
+    ///
+    /// # Arguments
+    /// * `id` - The session to close.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn close_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
+            return;
+        };
+        self.sessions.remove(index);
+        if self.active == Some(id) {
+            self.active = None;
+            let neighbor = self
+                .sessions
+                .get(index)
+                .or_else(|| self.sessions.last())
+                .map(|session| session.id);
+            match neighbor {
+                Some(neighbor) => self.activate(neighbor, window, cx),
+                None => self.focus.focus(window, cx),
+            }
         }
+        cx.notify();
+    }
+
+    /// Closes the active session, or the window when no session is open.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active {
+            Some(id) => self.close_session(id, window, cx),
+            None => window.remove_window(),
+        }
+    }
+
+    /// Returns the pane of the visible session.
+    ///
+    /// # Returns
+    /// The active pane, if a session is open.
+    fn active_pane(&self) -> Option<&Entity<TerminalPane>> {
+        let id = self.active?;
+        self.sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| &session.pane)
+    }
+
+    /// Holds terminal resizes while the sidebar animates, then applies the final size.
+    ///
+    /// # Arguments
+    /// * `frozen` - True while the animation runs.
+    /// * `cx` - The view's context.
+    fn freeze_resizes(&self, frozen: bool, cx: &mut Context<Self>) {
+        for session in &self.sessions {
+            session
+                .pane
+                .update(cx, |pane, cx| pane.set_resize_frozen(frozen, cx));
+        }
+    }
+
+    /// Renders the open sessions as list rows.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The session list.
+    fn render_sessions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let close_label = cx.tr(Text::CloseSession);
+        let rows: Vec<AnyElement> = self
+            .sessions
+            .iter()
+            .map(|session| {
+                let pane = session.pane.read(cx);
+                let status = match pane.status() {
+                    PaneStatus::Starting | PaneStatus::Running => Status::Running,
+                    PaneStatus::Exited(0) => Status::Stopped,
+                    PaneStatus::Exited(_) | PaneStatus::Failed => Status::Failed,
+                };
+                let id = session.id;
+                ListRow::new(("session", id.0), pane.title())
+                    .icon(Icon::Terminal)
+                    .selected(self.active == Some(id))
+                    .trailing(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing::S6))
+                            .child(StatusDot::new(status))
+                            .child(
+                                IconButton::new(("close-session", id.0), Icon::Close, close_label)
+                                    .size(ButtonSize::Small)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_session(id, window, cx);
+                                    })),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("session-list")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(spacing::S2))
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
     }
 
     /// Opens or closes the sidebar with the slow motion step.
@@ -152,12 +316,14 @@ impl Workspace {
         self.sidebar_animating = !duration.is_zero();
         cx.notify();
         if self.sidebar_animating {
+            self.freeze_resizes(true, cx);
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(duration + Duration::from_millis(16))
                     .await;
                 this.update(cx, |this, cx| {
                     this.sidebar_animating = false;
+                    this.freeze_resizes(false, cx);
                     cx.notify();
                 })
                 .ok();
@@ -177,6 +343,18 @@ impl Workspace {
             self.toggle_sidebar(cx);
         }
         cx.notify();
+    }
+
+    /// Runs the create action of the visible tab.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab {
+            SidebarTab::Sessions => self.new_session(window, cx),
+            _ => self.coming_soon(cx),
+        }
     }
 
     /// Announces that a feature belongs to a later phase.
@@ -276,7 +454,7 @@ impl Workspace {
                     .child(
                         IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
                             .size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.coming_soon(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
             )
             .child(
@@ -286,14 +464,26 @@ impl Workspace {
                     .child(self.search.clone()),
             )
             .child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    EmptyState::new(self.tab.icon(), cx.tr(title), cx.tr(body)).action(
-                        Button::new("sidebar-empty-action", cx.tr(action))
-                            .icon(Icon::Plus)
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.coming_soon(cx))),
-                    ),
-                ),
+                if self.tab == SidebarTab::Sessions && !self.sessions.is_empty() {
+                    self.render_sessions(cx)
+                } else {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            EmptyState::new(self.tab.icon(), cx.tr(title), cx.tr(body)).action(
+                                Button::new("sidebar-empty-action", cx.tr(action))
+                                    .icon(Icon::Plus)
+                                    .size(ButtonSize::Small)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
+                                    ),
+                            ),
+                        )
+                        .into_any_element()
+                },
             );
         let outer = div()
             .flex_none()
@@ -336,6 +526,11 @@ impl Workspace {
     fn render_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let collapsed = !self.sidebar_open && !self.sidebar_animating;
+        let pane = self.active_pane().cloned();
+        let title = pane
+            .as_ref()
+            .map(|pane| pane.read(cx).title())
+            .unwrap_or_else(|| cx.tr(Text::AppName).to_string());
         div()
             .flex_1()
             .min_w_0()
@@ -367,27 +562,37 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .min_w_0()
                             .text_size(px(font_size::SM))
                             .text_color(theme.text.tertiary.hsla())
-                            .child(cx.tr(Text::AppName)),
+                            .child(div().truncate().child(title)),
                     )
                     .when(collapsed, |el| el.child(div().w(px(size::CONTROL_SM)))),
             )
-            .child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    EmptyState::new(
-                        Icon::Terminal,
-                        cx.tr(Text::PaneWelcomeTitle),
-                        cx.tr(Text::PaneWelcomeBody),
+            .child(match pane {
+                Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
+                None => div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        EmptyState::new(
+                            Icon::Terminal,
+                            cx.tr(Text::PaneWelcomeTitle),
+                            cx.tr(Text::PaneWelcomeBody),
+                        )
+                        .action(
+                            Button::new("pane-new-session", cx.tr(Text::NewSession))
+                                .variant(ButtonVariant::Primary)
+                                .icon(Icon::Plus)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.new_session(window, cx)),
+                                ),
+                        ),
                     )
-                    .action(
-                        Button::new("pane-new-session", cx.tr(Text::NewSession))
-                            .variant(ButtonVariant::Primary)
-                            .icon(Icon::Plus)
-                            .on_click(cx.listener(|this, _, _, cx| this.coming_soon(cx))),
-                    ),
-                ),
-            )
+                    .into_any_element(),
+            })
     }
 }
 
@@ -413,7 +618,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowAlias, _, cx| this.show_tab(SidebarTab::Alias, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewSession, _, cx| this.coming_soon(cx)))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseSession, window, cx| this.close_active(window, cx)),
+            )
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_drag_move(cx.listener(Self::on_resize))
