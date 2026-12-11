@@ -3961,6 +3961,7 @@ version = "0.0.0"
 name = "rustle-editor"
 version = "0.0.0"
 dependencies = [
+ "rustle-shell",
  "unicode-segmentation",
  "unicode-width",
 ]

@@ -311,6 +311,12 @@ fn generator(value: &Value) -> Option<Generator> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use rustle_editor::complete::{
+        CommandEntry, Commands, FileEntry, Kind, Request, Sources, complete,
+    };
     use rustle_editor::specs::SpecPack;
     use rustle_store::lzfse_decode;
 
@@ -329,6 +335,126 @@ mod tests {
         assert!(spec.args[0].generators[0].post);
         assert!(spec.subcommands[0].hidden);
         assert!(parse("{\"key\":\"x\"}").is_err());
+    }
+
+    struct PackSources {
+        pack: SpecPack,
+        commands: Commands,
+    }
+
+    impl Sources for PackSources {
+        fn commands(&self) -> &Commands {
+            &self.commands
+        }
+
+        fn spec(&self, key: &str) -> Option<Arc<Spec>> {
+            self.pack.get(key)
+        }
+
+        fn describe(&self, name: &str) -> Option<String> {
+            self.pack.describe(name).map(str::to_string)
+        }
+
+        fn files(&self, _folder: &Path) -> Vec<FileEntry> {
+            Vec::new()
+        }
+    }
+
+    fn sources() -> PackSources {
+        let bytes = fs::read(workspace_root().join(SPECS_PATH)).unwrap();
+        let pack = SpecPack::open(bytes, lzfse_decode).expect("the pack opens");
+        let commands = Commands::from_entries(
+            pack.names()
+                .filter(|name| !name.contains('/'))
+                .map(|name| CommandEntry {
+                    name: name.to_string(),
+                    kind: Kind::Command,
+                    detail: None,
+                })
+                .collect(),
+        );
+        PackSources { pack, commands }
+    }
+
+    fn labels(sources: &PackSources, text: &str) -> Vec<String> {
+        let request = Request {
+            text,
+            cursor: text.len(),
+            cwd: Path::new("/"),
+            home: Path::new("/"),
+            comments: true,
+        };
+        complete(&request, sources)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| item.label)
+            .collect()
+    }
+
+    #[test]
+    fn real_specs_drive_the_completion_engine() {
+        let sources = sources();
+        let started = Instant::now();
+        let checkout = labels(&sources, "git che");
+        let first = started.elapsed();
+        assert!(checkout.contains(&"checkout".to_string()), "{checkout:?}");
+        assert!(
+            checkout.contains(&"cherry-pick".to_string()),
+            "{checkout:?}"
+        );
+        let started = Instant::now();
+        for _ in 0..100 {
+            labels(&sources, "git commit --am");
+        }
+        let warm = started.elapsed() / 100;
+        println!("git: first {first:?}, warm {warm:?}");
+        assert!(
+            labels(&sources, "git commit --am")
+                .iter()
+                .any(|label| label.contains("--amend"))
+        );
+        assert!(
+            labels(&sources, "docker run --r")
+                .iter()
+                .any(|label| label.contains("--rm"))
+        );
+        assert!(
+            labels(&sources, "npm ins")
+                .iter()
+                .any(|label| label == "install")
+        );
+        assert!(
+            labels(&sources, "cargo b")
+                .iter()
+                .any(|label| label == "build")
+        );
+        assert!(
+            labels(&sources, "brew ins")
+                .iter()
+                .any(|label| label == "install")
+        );
+        assert!(
+            labels(&sources, "sudo git pu")
+                .iter()
+                .any(|label| label == "push")
+        );
+        let gi = complete(
+            &Request {
+                text: "gi",
+                cursor: 2,
+                cwd: Path::new("/"),
+                home: Path::new("/"),
+                comments: true,
+            },
+            &sources,
+        )
+        .unwrap();
+        assert!(
+            gi.items
+                .iter()
+                .any(|item| item.label == "git" && item.detail.is_some())
+        );
     }
 
     #[test]

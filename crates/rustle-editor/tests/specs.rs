@@ -130,6 +130,8 @@ fn a_pack_round_trips_every_field_and_indexes_aliases() {
         assert!(pack.get("build").unwrap().hidden);
         assert!(pack.get("ruby").is_none());
         assert!(pack.contains("git") && !pack.contains("gi"));
+        assert_eq!(pack.describe("git"), Some("The stupid content tracker"));
+        assert_eq!(pack.describe("python3"), None);
     }
 }
 

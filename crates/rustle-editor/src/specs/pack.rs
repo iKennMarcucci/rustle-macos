@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::Spec;
 use super::codec::{Reader, Writer, put_varint};
 
-const MAGIC: &[u8; 5] = b"RSPC\x01";
+const MAGIC: &[u8; 5] = b"RSPC\x02";
 
 pub type Decompress = fn(&[u8], usize) -> Option<Vec<u8>>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Chunk {
     offset: usize,
     stored: usize,
     raw: usize,
+    description: Option<String>,
 }
 
 pub struct SpecPack {
@@ -24,7 +25,7 @@ pub struct SpecPack {
     cache: Mutex<HashMap<usize, Option<Arc<Spec>>>>,
 }
 
-/// Builds a spec pack: one compressed chunk per command behind a sorted name index.
+/// Builds a spec pack: one compressed chunk per command behind a sorted name index with root descriptions.
 ///
 /// # Arguments
 /// * `entries` - Each spec with the key it is loaded by (a command name or a `loadSpec` path).
@@ -58,6 +59,9 @@ pub fn encode(entries: &[(String, Spec)], compress: impl Fn(&[u8]) -> Option<Vec
             .unwrap_or_else(|| raw.clone());
         put_varint(&mut out, stored.len() as u64);
         put_varint(&mut out, raw.len() as u64);
+        let description = spec.description.as_deref().unwrap_or_default();
+        put_varint(&mut out, description.len() as u64);
+        out.extend_from_slice(description.as_bytes());
         data.extend_from_slice(&stored);
     }
     out.extend_from_slice(&data);
@@ -92,15 +96,22 @@ impl SpecPack {
         for _ in 0..count {
             let stored = usize::try_from(reader.varint()?).ok()?;
             let raw = usize::try_from(reader.varint()?).ok()?;
-            sizes.push((stored, raw));
+            let len = reader.count()?;
+            let description = std::str::from_utf8(reader.take(len)?).ok()?;
+            sizes.push((
+                stored,
+                raw,
+                (!description.is_empty()).then(|| description.to_string()),
+            ));
         }
         let mut offset = reader.position();
         let mut chunks = Vec::with_capacity(count);
-        for (stored, raw) in sizes {
+        for (stored, raw, description) in sizes {
             chunks.push(Chunk {
                 offset,
                 stored,
                 raw,
+                description,
             });
             offset = offset.checked_add(stored)?;
         }
@@ -132,6 +143,20 @@ impl SpecPack {
     /// True when the index holds it.
     pub fn contains(&self, name: &str) -> bool {
         self.chunk_of(name).is_some()
+    }
+
+    /// Returns a command's root description without decoding its spec.
+    ///
+    /// # Arguments
+    /// * `name` - A command name or `loadSpec` path.
+    ///
+    /// # Returns
+    /// The description, or `None`.
+    pub fn describe(&self, name: &str) -> Option<&str> {
+        self.chunks
+            .get(self.chunk_of(name)?)?
+            .description
+            .as_deref()
     }
 
     /// Returns a command's spec, decoding it the first time.
@@ -176,6 +201,7 @@ impl SpecPack {
             offset,
             stored,
             raw,
+            ..
         } = *self.chunks.get(chunk)?;
         let bytes = self.data.get(offset..offset.checked_add(stored)?)?;
         if stored == raw {

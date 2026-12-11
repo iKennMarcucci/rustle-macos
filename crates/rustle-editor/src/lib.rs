@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod buffer;
+pub mod complete;
 mod editor;
 mod history;
 mod layout;
