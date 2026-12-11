@@ -15,6 +15,7 @@ use super::command::EditorRows;
 
 const GAP_ROWS: usize = 1;
 const STICKY_MAX_ROWS: usize = 3;
+const RESTORED_FADE: f32 = 0.45;
 const WORD_SYMBOLS: &str = "_-./~:@%+#=?&";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -810,6 +811,9 @@ impl BlockView {
         let branch = self.branch(&info.cwd);
         let mut header = header(&info, self.columns, theme, labels, branch.as_deref());
         header.truncate(STICKY_MAX_ROWS);
+        if terminal.is_restored(info.id) {
+            dim(&mut header, theme);
+        }
         (end > top + header.len() && sources.len() > header.len()).then_some(header)
     }
 
@@ -1104,6 +1108,9 @@ impl Painter<'_, '_> {
         if let (Some(label), Some(meta)) = (running, rows.first_mut()) {
             badge(meta, label, self.theme.accent, self.columns);
         }
+        if self.terminal.is_restored(info.id) {
+            dim(&mut rows, self.theme);
+        }
         let count = rows.len().saturating_sub(first).min(room).max(1);
         for (index, row) in rows.into_iter().skip(first).take(count).enumerate() {
             self.push(
@@ -1142,9 +1149,12 @@ impl Painter<'_, '_> {
         };
         let rows = frozen.visual_rows(self.columns);
         let count = rows.saturating_sub(sub).min(room).max(1);
-        let built = self
+        let mut built = self
             .terminal
             .frozen_rows(frozen, self.columns, sub..sub + count, hovered);
+        if self.restored(slot) {
+            dim(&mut built, self.theme);
+        }
         for (index, row) in built.into_iter().enumerate() {
             self.push(
                 row,
@@ -1156,6 +1166,24 @@ impl Painter<'_, '_> {
             );
         }
         count
+    }
+
+    /// Tells whether a block came from an earlier session.
+    ///
+    /// # Arguments
+    /// * `slot` - The block.
+    ///
+    /// # Returns
+    /// True for restored blocks, which are drawn dimmed.
+    fn restored(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Frozen(index) => self
+                .terminal
+                .blocks()
+                .get(index)
+                .is_some_and(|block| self.terminal.is_restored(block.info.id)),
+            Slot::Running => false,
+        }
     }
 
     /// Adds the visible rows of the live grid.
@@ -1369,6 +1397,24 @@ fn header(
         rows.push(row);
     }
     rows
+}
+
+/// Fades rows toward the background, as restored blocks are drawn.
+///
+/// # Arguments
+/// * `rows` - The rows, changed in place.
+/// * `theme` - The UI theme.
+fn dim(rows: &mut [Row], theme: &Theme) {
+    let background = theme.background;
+    for row in rows {
+        for run in &mut row.text {
+            run.color = run.color.mix(background, RESTORED_FADE);
+            run.underline_color = run.underline_color.mix(background, RESTORED_FADE);
+        }
+        for run in &mut row.backgrounds {
+            run.color = run.color.mix(background, RESTORED_FADE);
+        }
+    }
 }
 
 /// Writes a label at the right end of a row when it fits after the existing text.

@@ -13,8 +13,9 @@ use rustle_core::i18n::Text;
 use rustle_core::ids::{IdAllocator, SessionId};
 use rustle_core::metrics::{CubicBezier, Motion, font_size, font_weight, size, spacing};
 use rustle_session::{
-    Branch, CloseOutcome, Direction, PaneKey, PaneNode, PaneRecord, PaneTree, SessionState,
-    SessionUid, Snapshot, SplitAxis, StoreError, Tracker,
+    Branch, CloseOutcome, Direction, PaneKey, PaneNode, PaneRecord, PaneTree, RESTORED_LINES,
+    RestoredSession, SessionState, SessionUid, Snapshot, SplitAxis, StoreError, Tracker,
+    pane_blocks,
 };
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton, PressKeepsFocus};
 use rustle_ui::icon::Icon;
@@ -25,7 +26,7 @@ use rustle_ui::overlay::{ToastKind, ToastStack, toast_stack};
 use rustle_ui::state::{ToHsla, UiExt, UiState, appearance_of, set_system_appearance};
 
 use crate::actions::{
-    ClosePane, CloseSession, CloseWindow, Minimize, NewIncognitoSession, NewSession,
+    ClosePane, CloseSession, CloseWindow, Minimize, NewIncognitoSession, NewSession, ResetAllData,
     SelectPaneAbove, SelectPaneBelow, SelectPaneLeft, SelectPaneRight, ShowAlias, ShowControl,
     ShowJobs, ShowSessions, SplitDown, SplitRight, ToggleSidebar,
 };
@@ -365,6 +366,61 @@ impl Workspace {
         if let Some(uid) = uid {
             self.start_record(id, uid, cx);
         }
+        self.activate(id, window, cx);
+    }
+
+    /// Opens a stored session again: its layout, its blocks read-only and new shells in each pane's last folder.
+    ///
+    /// # Arguments
+    /// * `restored` - The stored session.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn resume_session(
+        &mut self,
+        restored: RestoredSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let RestoredSession {
+            summary,
+            tree,
+            panes,
+            blocks,
+            history,
+        } = restored;
+        let id = self.ids.next_session();
+        let mut slots = Vec::new();
+        for (key, blocks) in pane_blocks(&tree, blocks, RESTORED_LINES) {
+            let cwd = panes
+                .iter()
+                .find(|pane| pane.key == key && !pane.cwd.is_empty())
+                .map(|pane| PathBuf::from(&pane.cwd));
+            let slot = self.make_pane(id, key, cwd, true, window, cx);
+            let commands = history.clone();
+            slot.view
+                .update(cx, |pane, _| pane.restore(blocks, commands));
+            slots.push(slot);
+        }
+        let Some(focused) = slots.first().map(|slot| slot.key) else {
+            return;
+        };
+        let uid = summary.uid;
+        self.sessions.push(Session {
+            id,
+            tree,
+            panes: slots,
+            focused,
+            tracker: Some(Tracker::resume(uid)),
+            layout_save: None,
+            name: summary.custom_title,
+            pinned: summary.pinned,
+            incognito: false,
+        });
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| library.set_state(&uid, SessionState::Open, now_ms()));
+        }
+        self.sync_record(id, cx);
+        self.reload_history(cx);
         self.activate(id, window, cx);
     }
 
@@ -1257,6 +1313,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectPaneBelow, window, cx| {
                 this.select_pane(Direction::Down, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ResetAllData, window, cx| this.ask_reset(window, cx)))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_drag_move(cx.listener(Self::on_resize))

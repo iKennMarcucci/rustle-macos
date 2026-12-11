@@ -11,6 +11,7 @@ use crate::tree::{PaneKey, PaneTree};
 
 const ENFORCE_STEP: u64 = 1024 * 1024;
 pub const RECORDED_LINES: usize = 10_000;
+pub const RESTORED_LINES: usize = 20_000;
 
 /// Copies a block for recording, keeping only its last lines.
 ///
@@ -25,6 +26,46 @@ pub fn recordable(block: &Block) -> Block {
         info: block.info.clone(),
         lines: block.lines[start..].to_vec(),
     }
+}
+
+/// Hands each pane of a restored layout its stored blocks, newest output first to stay.
+///
+/// # Arguments
+/// * `tree` - The restored layout; blocks of panes it lacks go to its first pane.
+/// * `blocks` - The stored blocks with their pane, oldest first.
+/// * `max_lines` - Output lines kept per pane; a pane's newest block always stays.
+///
+/// # Returns
+/// Every pane of the layout in order, with its blocks oldest first.
+pub fn pane_blocks(
+    tree: &PaneTree,
+    blocks: Vec<(PaneKey, Block)>,
+    max_lines: usize,
+) -> Vec<(PaneKey, Vec<Block>)> {
+    let leaves = tree.leaves();
+    let mut groups: Vec<(PaneKey, Vec<Block>)> =
+        leaves.iter().map(|key| (*key, Vec::new())).collect();
+    for (key, block) in blocks {
+        let index = leaves.iter().position(|leaf| *leaf == key).unwrap_or(0);
+        if let Some((_, group)) = groups.get_mut(index) {
+            group.push(block);
+        }
+    }
+    for (_, group) in &mut groups {
+        let mut lines = 0;
+        let keep = group
+            .iter()
+            .rev()
+            .take_while(|block| {
+                let size = block.lines.len().max(1);
+                let fits = lines == 0 || lines + size <= max_lines;
+                lines += size;
+                fits
+            })
+            .count();
+        group.drain(..group.len() - keep);
+    }
+    groups
 }
 
 pub struct Library<S> {

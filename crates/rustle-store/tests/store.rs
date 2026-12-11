@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rustle_core::color::Rgba;
 use rustle_core::shell::{MarkerKind, encode_marker};
 use rustle_session::{
-    CommandRecord, Library, NewSession, PaneKey, PaneRecord, PaneTree, Redactor, Retention,
-    SessionChange, SessionState, SessionStore, SessionUid, SplitAxis, StoreError,
+    CommandRecord, Library, NewSession, PaneKey, PaneRecord, PaneTree, RESTORED_LINES, Redactor,
+    Retention, SessionChange, SessionState, SessionStore, SessionUid, Snapshot, SplitAxis,
+    StoreError, Tracker, pane_blocks,
 };
 use rustle_store::{
     FILE_HEADER, INDEX_FILE, ROTATE_AT, SqliteStore, crc32, decode_frame, encode_frame, purge,
@@ -459,4 +460,87 @@ fn purge_removes_every_path_and_reports_sizes() {
     assert!(report.bytes_freed() > 9);
     assert!(!root.0.exists());
     assert!(!extra.exists());
+}
+
+#[test]
+fn a_continued_session_records_into_the_same_row_and_deletes_without_residue() {
+    let root = Root::new();
+    let mut tree = PaneTree::new();
+    let right = tree.split(PaneKey(1), SplitAxis::Horizontal).unwrap();
+    {
+        let store = SqliteStore::open(&root.0).unwrap();
+        let mut library = Library::new(store, Redactor::default(), Retention::default());
+        library.startup(10_000).unwrap();
+        library.open(new_session(1)).unwrap();
+        library
+            .update(&uid(1), SessionChange::Layout(tree.to_layout()))
+            .unwrap();
+        library
+            .record(
+                &uid(1),
+                right,
+                block(
+                    &format!("echo {MARKER} first"),
+                    &format!("{MARKER} out\r\n"),
+                ),
+                None,
+                11_000,
+            )
+            .unwrap();
+        library.rename(&uid(1), Some("work")).unwrap();
+        library
+            .set_state(&uid(1), SessionState::Closed, 12_000)
+            .unwrap();
+    }
+    let store = SqliteStore::open(&root.0).unwrap();
+    let mut library = Library::new(store, Redactor::default(), Retention::default());
+    library.startup(13_000).unwrap();
+    let restored = library.load(&uid(1)).unwrap().unwrap();
+    assert_eq!(restored.tree, tree);
+    assert_eq!(restored.summary.custom_title.as_deref(), Some("work"));
+    let groups = pane_blocks(&restored.tree, restored.blocks, RESTORED_LINES);
+    assert_eq!(groups.len(), 2);
+    assert!(groups[0].1.is_empty());
+    assert_eq!(groups[1].1[0].info.command, format!("echo {MARKER} first"));
+    library
+        .set_state(&uid(1), SessionState::Open, 14_000)
+        .unwrap();
+    let mut tracker = Tracker::resume(uid(1));
+    let snapshot = Snapshot {
+        title: "zsh".to_string(),
+        layout: tree.to_layout(),
+        panes: vec![PaneRecord {
+            key: right,
+            cwd: "/tmp".to_string(),
+            shell: "zsh".to_string(),
+        }],
+    };
+    for change in tracker.changes(snapshot) {
+        library.update(&uid(1), change).unwrap();
+    }
+    library
+        .record(
+            &uid(1),
+            PaneKey(1),
+            block(&format!("echo {MARKER} second"), "two\r\n"),
+            None,
+            15_000,
+        )
+        .unwrap();
+    library
+        .set_state(&uid(1), SessionState::Closed, 16_000)
+        .unwrap();
+    let sessions = library.list().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].commands, 2);
+    assert_eq!(sessions[0].last_active_ms, 16_000);
+    let again = library.load(&uid(1)).unwrap().unwrap();
+    assert_eq!(again.history.len(), 2);
+    assert_eq!(again.panes[0].cwd, "/tmp");
+    assert_eq!(library.delete_history().unwrap().sessions, 1);
+    assert_eq!(library.store().freelist().unwrap(), 0);
+    assert_eq!(library.store().wal_bytes(), 0);
+    drop(library);
+    assert_no_marker(&root.0);
+    assert_absent(&root.0, &uid(1).to_string());
 }

@@ -37,6 +37,20 @@ impl Tracker {
         (Self { uid, sent }, session)
     }
 
+    /// Follows a stored session again, owing it the whole current state.
+    ///
+    /// # Arguments
+    /// * `uid` - The stored session's id.
+    ///
+    /// # Returns
+    /// The tracker; its first changes carry the title, the layout and every pane.
+    pub fn resume(uid: SessionUid) -> Self {
+        Self {
+            uid,
+            sent: Snapshot::default(),
+        }
+    }
+
     /// Returns the stored session's id.
     ///
     /// # Returns

@@ -19,7 +19,18 @@ const HISTORY_TAIL: u64 = 4 * 1024 * 1024;
 /// # Returns
 /// `~/Library/Application Support/<bundle id>`.
 pub fn state_root() -> PathBuf {
-    home_dir().join(STATE_DIR)
+    state_root_in(&home_dir())
+}
+
+/// Returns the folder that holds Rustle's own files under a home folder.
+///
+/// # Arguments
+/// * `home` - The home folder.
+///
+/// # Returns
+/// `<home>/Library/Application Support/<bundle id>`.
+pub fn state_root_in(home: &Path) -> PathBuf {
+    home.join(STATE_DIR)
 }
 
 /// Writes the shell integration scripts under the state root, replacing only those that changed.

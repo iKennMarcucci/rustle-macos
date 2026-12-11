@@ -15,8 +15,13 @@ const THREAD_NAME: &str = "rustle-store";
 
 type Job = Box<dyn FnOnce(&mut Library<SqliteStore>) + Send>;
 
+enum Message {
+    Job(Job),
+    Stop(oneshot::Sender<()>),
+}
+
 pub struct Recorder {
-    jobs: Sender<Job>,
+    jobs: Sender<Message>,
 }
 
 impl Global for Recorder {}
@@ -30,7 +35,7 @@ impl Recorder {
     /// # Returns
     /// The recorder, and a reply that says whether the store opened.
     pub fn start(root: PathBuf) -> (Self, oneshot::Receiver<Result<(), StoreError>>) {
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (jobs, inbox) = mpsc::channel::<Message>();
         let (ready, opened) = oneshot::channel();
         let worker = move || {
             let store = match SqliteStore::open(&root) {
@@ -42,8 +47,15 @@ impl Recorder {
             };
             let mut library = Library::new(store, Redactor::default(), Retention::default());
             let _ = ready.send(library.startup(now_ms()).map(|_| ()));
-            while let Ok(job) = inbox.recv() {
-                job(&mut library);
+            while let Ok(message) = inbox.recv() {
+                match message {
+                    Message::Job(job) => job(&mut library),
+                    Message::Stop(stopped) => {
+                        drop(library);
+                        let _ = stopped.send(());
+                        return;
+                    }
+                }
             }
         };
         let _ = thread::Builder::new()
@@ -60,9 +72,9 @@ impl Recorder {
         &self,
         job: impl FnOnce(&mut Library<SqliteStore>) -> Result<(), StoreError> + Send + 'static,
     ) {
-        let _ = self.jobs.send(Box::new(move |library| {
+        let _ = self.jobs.send(Message::Job(Box::new(move |library| {
             let _ = job(library);
-        }));
+        })));
     }
 
     /// Queues a read or a write whose result the caller awaits.
@@ -77,9 +89,19 @@ impl Recorder {
         job: impl FnOnce(&mut Library<SqliteStore>) -> T + Send + 'static,
     ) -> oneshot::Receiver<T> {
         let (reply, answer) = oneshot::channel();
-        let _ = self.jobs.send(Box::new(move |library| {
+        let _ = self.jobs.send(Message::Job(Box::new(move |library| {
             let _ = reply.send(job(library));
-        }));
+        })));
+        answer
+    }
+
+    /// Closes the store after the jobs already queued; later jobs are dropped.
+    ///
+    /// # Returns
+    /// A reply once the store's files are closed; it is cancelled when the store never opened.
+    pub fn stop(&self) -> oneshot::Receiver<()> {
+        let (stopped, answer) = oneshot::channel();
+        let _ = self.jobs.send(Message::Stop(stopped));
         answer
     }
 }
@@ -145,6 +167,32 @@ mod tests {
         assert_eq!(deleted.sessions, 1);
         drop(recorder);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stopping_closes_the_store_so_its_files_can_go() {
+        let root =
+            std::env::temp_dir().join(format!("rustle-recorder-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (recorder, opened) = Recorder::start(root.clone());
+        assert_eq!(block_on(opened), Ok(Ok(())));
+        let uid = new_uid().unwrap();
+        recorder.write(move |library| {
+            library.open(NewSession {
+                uid,
+                title: "zsh".to_string(),
+                layout: "1".to_string(),
+                created_ms: now_ms(),
+            })
+        });
+        assert_eq!(block_on(recorder.stop()), Ok(()));
+        assert!(block_on(recorder.query(|_| ())).is_err());
+        let report = rustle_store::purge(std::slice::from_ref(&root));
+        assert!(report.failed.is_empty());
+        assert!(!root.exists());
+        recorder.write(|library| library.delete_history().map(|_| ()));
+        assert!(!root.exists());
+        assert!(block_on(recorder.stop()).is_err());
     }
 
     #[test]

@@ -36,6 +36,7 @@ actions!(
         UseSpanish,
         ToggleClickSound,
         OpenGallery,
+        ResetAllData,
     ]
 );
 
@@ -116,6 +117,8 @@ pub fn rebuild_menus(cx: &mut App) {
     let menus = [
         Menu::new(cx.tr(Text::MenuApp)).items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::ResetAllData), ResetAllData),
             MenuItem::separator(),
             MenuItem::action(cx.tr(Text::Quit), Quit),
         ]),

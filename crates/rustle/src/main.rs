@@ -2,6 +2,7 @@ mod actions;
 mod chrome;
 mod fonts;
 mod gallery;
+mod purge;
 mod recorder;
 mod terminal;
 mod workspace;
@@ -64,6 +65,9 @@ fn ui_config() -> UiConfig {
 
 /// Starts the application and opens the main window.
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == purge::FLAG) {
+        std::process::exit(purge::run_cli());
+    }
     application().run(|cx: &mut App| {
         cx.set_reduce_motion(MacSystemPreferences.reduce_motion());
         let appearance = appearance_of(cx.window_appearance());

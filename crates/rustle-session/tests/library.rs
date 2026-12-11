@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rustle_session::{
     Library, NewSession, PaneKey, PaneRecord, PaneTree, RECORDED_LINES, Redactor, Retention,
-    SessionChange, SessionState, Snapshot, SplitAxis, StoreError, Tracker, recordable,
+    SessionChange, SessionState, Snapshot, SplitAxis, StoreError, Tracker, pane_blocks, recordable,
 };
 use support::{MemoryStore, block, uid};
 
@@ -270,4 +270,63 @@ fn closed_sessions_without_commands_leave_no_history() {
     assert!(!library.store().sessions.contains_key(&uid(5)));
     assert!(library.store().sessions.contains_key(&uid(4)));
     assert_eq!(library.list().unwrap().len(), 3);
+}
+
+#[test]
+fn restored_blocks_go_to_their_panes_and_keep_the_newest_lines() {
+    let mut tree = PaneTree::new();
+    let right = tree.split(PaneKey(1), SplitAxis::Horizontal).unwrap();
+    let blocks = vec![
+        (PaneKey(1), block("one", "a\r\nb\r\nc\r\n")),
+        (right, block("two", "d\r\n")),
+        (PaneKey(9), block("lost", "e\r\n")),
+        (PaneKey(1), block("three", "f\r\ng\r\n")),
+        (right, block("huge", &"h\r\n".repeat(8))),
+    ];
+    let groups = pane_blocks(&tree, blocks.clone(), 4);
+    let names: Vec<(PaneKey, Vec<&str>)> = groups
+        .iter()
+        .map(|(key, group)| {
+            (
+                *key,
+                group
+                    .iter()
+                    .map(|block| block.info.command.as_str())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![(PaneKey(1), vec!["lost", "three"]), (right, vec!["huge"])]
+    );
+    let all = pane_blocks(&tree, blocks, 100);
+    assert_eq!(all[0].1.len(), 3);
+    assert_eq!(all[1].1.len(), 2);
+    assert!(
+        pane_blocks(&PaneTree::new(), Vec::new(), 10)[0]
+            .1
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_resumed_tracker_sends_everything_once() {
+    let snapshot = Snapshot {
+        title: "zsh".to_string(),
+        layout: PaneTree::new().to_layout(),
+        panes: vec![PaneRecord {
+            key: PaneKey(1),
+            cwd: "/tmp".to_string(),
+            shell: "zsh".to_string(),
+        }],
+    };
+    let mut tracker = Tracker::resume(uid(3));
+    assert_eq!(tracker.uid(), uid(3));
+    let changes = tracker.changes(snapshot.clone());
+    assert_eq!(changes.len(), 3);
+    assert!(matches!(changes[0], SessionChange::Title(_)));
+    assert!(matches!(changes[1], SessionChange::Layout(_)));
+    assert!(matches!(changes[2], SessionChange::Pane(_)));
+    assert!(tracker.changes(snapshot).is_empty());
 }

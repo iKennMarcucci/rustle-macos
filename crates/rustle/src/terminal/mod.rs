@@ -15,7 +15,7 @@ use rustle_core::metrics::terminal_font;
 use rustle_ui::input as text_input;
 
 pub use pane::{PaneEvent, PaneStatus, TerminalPane};
-pub use shell::state_root;
+pub use shell::{state_root, state_root_in};
 
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 32.0;

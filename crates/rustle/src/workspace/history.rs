@@ -22,6 +22,7 @@ use rustle_ui::state::{ToHsla, UiExt};
 
 use super::{Session, Workspace, recording_uid};
 use crate::actions::{NewIncognitoSession, NewSession};
+use crate::purge;
 use crate::recorder::{Recorder, now_ms};
 
 const RENAME_CONTEXT: &str = "SessionRename";
@@ -41,6 +42,7 @@ pub(super) enum Confirm {
     Delete(SessionUid),
     DeleteAll,
     Incognito(SessionId),
+    Reset,
 }
 
 pub(super) struct Rename {
@@ -61,6 +63,7 @@ pub(super) struct History {
     renaming: Option<Rename>,
     confirm: Option<Confirm>,
     modal_focus: FocusHandle,
+    opening: Option<SessionUid>,
 }
 
 impl History {
@@ -84,6 +87,7 @@ impl History {
             renaming: None,
             confirm: None,
             modal_focus,
+            opening: None,
         }
     }
 
@@ -323,7 +327,7 @@ impl Workspace {
     /// * `cx` - The view's context.
     ///
     /// # Returns
-    /// Rename, pin, incognito or delete entries.
+    /// Open, rename, pin, incognito or delete entries.
     fn row_entries(&self, row: RowRef, cx: &Context<Self>) -> Vec<MenuEntry> {
         let (pinned, incognito) = match row {
             RowRef::Open(id) => self.session(id).map_or((false, false), |session| {
@@ -338,7 +342,16 @@ impl Workspace {
             ),
         };
         let pin_label = cx.tr(if pinned { Text::Unpin } else { Text::Pin });
-        let mut entries = vec![
+        let mut entries = Vec::new();
+        if let RowRef::Stored(uid) = row {
+            entries.push(MenuEntry::Action(self.menu_action(
+                cx.tr(Text::OpenSession),
+                Icon::Play,
+                cx,
+                move |this, window, cx| this.open_stored(uid, window, cx),
+            )));
+        }
+        entries.extend([
             MenuEntry::Action(self.menu_action(
                 cx.tr(Text::Rename),
                 Icon::Pencil,
@@ -352,7 +365,7 @@ impl Workspace {
                 .disabled(incognito),
             ),
             MenuEntry::Separator,
-        ];
+        ]);
         entries.push(match row {
             RowRef::Open(id) => {
                 let label = cx.tr(if incognito {
@@ -555,6 +568,40 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Loads a closed session and opens it again to continue it.
+    ///
+    /// # Arguments
+    /// * `uid` - The stored session.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn open_stored(&mut self, uid: SessionUid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.opening.is_some() {
+            return;
+        }
+        let Some(recorder) = cx.try_global::<Recorder>() else {
+            return;
+        };
+        self.history.opening = Some(uid);
+        let reply = recorder.query(move |library| library.load(&uid));
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = reply.await;
+            this.update_in(cx, |this, window, cx| {
+                this.history.opening = None;
+                match loaded {
+                    Ok(Ok(Some(restored))) => this.resume_session(restored, window, cx),
+                    _ => {
+                        let message = cx.tr(Text::OpenFailed);
+                        this.toasts
+                            .update(cx, |toasts, cx| toasts.push(ToastKind::Error, message, cx));
+                        this.reload_history(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Deletes stored sessions and reports the outcome.
     ///
     /// # Arguments
@@ -603,6 +650,48 @@ impl Workspace {
         .detach();
     }
 
+    /// Asks before removing every file Rustle keeps.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    pub(super) fn ask_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(Confirm::Reset, window, cx);
+    }
+
+    /// Closes every session, closes the store, removes every file Rustle keeps and quits.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    fn reset_all(&mut self, cx: &mut Context<Self>) {
+        self.sessions.clear();
+        self.active = None;
+        self.history = History::new(self.history.modal_focus.clone());
+        let stopped = cx.try_global::<Recorder>().map(Recorder::stop);
+        cx.spawn(async move |this, cx| {
+            if let Some(stopped) = stopped {
+                stopped.await.ok();
+            }
+            let report = cx
+                .background_executor()
+                .spawn(async move { purge::purge_home() })
+                .await;
+            this.update(cx, |this, cx| {
+                if report.failed.is_empty() {
+                    cx.quit();
+                    return;
+                }
+                let message = purge::describe(cx.language(), &report).join("\n");
+                this.toasts
+                    .update(cx, |toasts, cx| toasts.push(ToastKind::Error, message, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Opens a confirmation.
     ///
     /// # Arguments
@@ -644,6 +733,7 @@ impl Workspace {
                 }
             }
             Confirm::Incognito(id) => self.set_incognito(id, true, cx),
+            Confirm::Reset => self.reset_all(cx),
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -739,6 +829,11 @@ impl Workspace {
                 Text::IncognitoTitle,
                 cx.tr(Text::IncognitoBody).to_string(),
                 Text::TurnOn,
+            ),
+            Confirm::Reset => (
+                Text::ResetTitle,
+                cx.tr(Text::ResetBody).to_string(),
+                Text::ResetConfirm,
             ),
         };
         let entity = cx.entity().downgrade();
@@ -907,20 +1002,19 @@ impl Workspace {
             format::commands(language, summary.commands),
             format::size(language, summary.bytes)
         );
-        let item = ListRow::new(
-            stored_id("row", summary.uid),
-            summary.display_title().to_string(),
-        )
-        .icon(Icon::Terminal)
-        .subtitle(subtitle)
-        .trailing(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(spacing::S4))
-                .when(summary.pinned, |el| el.child(pin_marker(cx)))
-                .child(self.more_button(stored_id("more", summary.uid), row, cx)),
-        );
+        let uid = summary.uid;
+        let item = ListRow::new(stored_id("row", uid), summary.display_title().to_string())
+            .icon(Icon::Terminal)
+            .subtitle(subtitle)
+            .on_click(cx.listener(move |this, _, window, cx| this.open_stored(uid, window, cx)))
+            .trailing(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing::S4))
+                    .when(summary.pinned, |el| el.child(pin_marker(cx)))
+                    .child(self.more_button(stored_id("more", summary.uid), row, cx)),
+            );
         self.with_context_menu(stored_id("wrap", summary.uid), row, item, cx)
     }
 

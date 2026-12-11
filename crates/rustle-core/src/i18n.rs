@@ -204,6 +204,13 @@ pub enum Text {
     DeleteFailed,
     StorageUsed,
     NewSessionOptions,
+    OpenSession,
+    OpenFailed,
+    ResetAllData,
+    ResetTitle,
+    ResetBody,
+    ResetConfirm,
+    NothingToRemove,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -364,6 +371,15 @@ fn english(key: Text) -> &'static str {
         Text::DeleteFailed => "Rustle could not delete everything; try again",
         Text::StorageUsed => "Storage",
         Text::NewSessionOptions => "New Session Options",
+        Text::OpenSession => "Open",
+        Text::OpenFailed => "Rustle could not open this session",
+        Text::ResetAllData => "Reset and Remove All Data…",
+        Text::ResetTitle => "Remove all of Rustle's data?",
+        Text::ResetBody => {
+            "Rustle closes every session, removes its session history, settings and logs from this Mac, and quits. macOS may keep local Time Machine snapshots for up to about 24 hours."
+        }
+        Text::ResetConfirm => "Remove and Quit",
+        Text::NothingToRemove => "Nothing to remove",
     }
 }
 
@@ -512,6 +528,15 @@ fn spanish(key: Text) -> &'static str {
         Text::DeleteFailed => "Rustle no pudo borrarlo todo; inténtalo de nuevo",
         Text::StorageUsed => "Almacenamiento",
         Text::NewSessionOptions => "Opciones de nueva sesión",
+        Text::OpenSession => "Abrir",
+        Text::OpenFailed => "Rustle no pudo abrir esta sesión",
+        Text::ResetAllData => "Restablecer y borrar todos los datos…",
+        Text::ResetTitle => "¿Borrar todos los datos de Rustle?",
+        Text::ResetBody => {
+            "Rustle cierra todas las sesiones, borra de este Mac su historial de sesiones, sus ajustes y sus registros, y se cierra. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
+        }
+        Text::ResetConfirm => "Borrar y salir",
+        Text::NothingToRemove => "No hay nada que borrar",
     }
 }
 

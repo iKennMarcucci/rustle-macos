@@ -300,6 +300,35 @@ impl Terminal {
         self.engine.as_ref().map_or(&[], BlockEngine::blocks)
     }
 
+    /// Shows blocks from an earlier session above the ones this terminal records.
+    ///
+    /// # Arguments
+    /// * `blocks` - The earlier blocks, oldest first.
+    ///
+    /// # Returns
+    /// False when there is no block engine or a block already started.
+    pub fn restore_blocks(&mut self, blocks: Vec<Block>) -> bool {
+        let restored = self
+            .engine
+            .as_mut()
+            .is_some_and(|engine| engine.restore(blocks));
+        self.dirty |= restored;
+        restored
+    }
+
+    /// Tells whether a block came from an earlier session.
+    ///
+    /// # Arguments
+    /// * `id` - The block.
+    ///
+    /// # Returns
+    /// True for restored blocks.
+    pub fn is_restored(&self, id: BlockId) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_restored(id))
+    }
+
     /// Returns the block whose output is in the live grid.
     ///
     /// # Returns

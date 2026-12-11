@@ -153,6 +153,7 @@ pub struct TerminalPane {
     recording: bool,
     recorded_through: u64,
     finished: Vec<(Block, Option<String>)>,
+    restored: Option<Vec<Block>>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -316,6 +317,7 @@ impl TerminalPane {
             recording: false,
             recorded_through: 0,
             finished: Vec::new(),
+            restored: None,
             io: None,
             _subscriptions: subscriptions,
         };
@@ -352,6 +354,16 @@ impl TerminalPane {
         self.recording = recording;
         self.finished.clear();
         self.recorded_through = last_block_id(&self.terminal.lock());
+    }
+
+    /// Shows a stored session's blocks above the new shell and offers its commands in the editor history.
+    ///
+    /// # Arguments
+    /// * `blocks` - The pane's stored blocks, oldest first, shown read-only once the shell starts.
+    /// * `history` - The session's commands, oldest first, put above the shell's saved history.
+    pub fn restore(&mut self, blocks: Vec<Block>, history: Vec<String>) {
+        self.restored = (!blocks.is_empty()).then_some(blocks);
+        self.command.seed(history);
     }
 
     /// Takes the blocks that finished since the last call, for recording.
@@ -764,6 +776,10 @@ impl TerminalPane {
             let mut terminal = self.terminal.lock();
             terminal.set_marker_nonce(&nonce);
             terminal.start_shell_blocks();
+            if let Some(blocks) = self.restored.take() {
+                terminal.restore_blocks(blocks);
+                self.recorded_through = last_block_id(&terminal);
+            }
         }
     }
 

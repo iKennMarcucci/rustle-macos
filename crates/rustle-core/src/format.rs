@@ -148,6 +148,55 @@ pub fn delete_all_body(language: Language, sessions: usize, bytes: u64) -> Strin
     }
 }
 
+/// Reports a path the purge removed.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `path` - The path.
+/// * `bytes` - Its size.
+///
+/// # Returns
+/// Text such as `Removed /x (2 KB)`.
+pub fn removed(language: Language, path: &str, bytes: u64) -> String {
+    let freed = size(language, bytes);
+    match language {
+        Language::En => format!("Removed {path} ({freed})"),
+        Language::Es => format!("Borrado {path} ({freed})"),
+    }
+}
+
+/// Reports a path the purge could not remove.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `path` - The path.
+/// * `reason` - The system's error.
+///
+/// # Returns
+/// Text such as `Could not remove /x: Permission denied`.
+pub fn not_removed(language: Language, path: &str, reason: &str) -> String {
+    match language {
+        Language::En => format!("Could not remove {path}: {reason}"),
+        Language::Es => format!("No se pudo borrar {path}: {reason}"),
+    }
+}
+
+/// Reports the total space a purge freed.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `bytes` - The space freed.
+///
+/// # Returns
+/// Text such as `Freed 3 MB`.
+pub fn freed(language: Language, bytes: u64) -> String {
+    let total = size(language, bytes);
+    match language {
+        Language::En => format!("Freed {total}"),
+        Language::Es => format!("Se liberaron {total}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +243,15 @@ mod tests {
         );
         assert!(delete_all_body(Language::En, 1, 10).contains("1 closed session (10 B)"));
         assert!(delete_all_body(Language::Es, 4, 10).contains("4 sesiones cerradas"));
+    }
+
+    #[test]
+    fn purge_lines_name_the_path_and_the_size() {
+        assert_eq!(removed(Language::En, "/a", 2048), "Removed /a (2 KB)");
+        assert_eq!(
+            not_removed(Language::Es, "/b", "denied"),
+            "No se pudo borrar /b: denied"
+        );
+        assert_eq!(freed(Language::Es, 1536), "Se liberaron 1,5 KB");
     }
 }

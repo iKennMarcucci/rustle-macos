@@ -500,3 +500,35 @@ fn spilling_through_resizes_loses_no_text() {
         );
     }
 }
+
+#[test]
+fn restored_blocks_stay_above_new_ones_and_keep_their_output() {
+    let mut earlier = started(40, 6);
+    earlier.feed(&command("echo one", "one\r\n", "0"));
+    earlier.feed(&command("echo two", "two\r\n", "3"));
+    let old = earlier.blocks().to_vec();
+    let mut classic = terminal(40, 6);
+    assert!(!classic.restore_blocks(old.clone()));
+    let mut term = blocks_terminal(40, 6);
+    assert!(term.restore_blocks(old));
+    let mut bytes = mark(MarkerKind::Ready, "zsh 5.9");
+    bytes.extend(mark(MarkerKind::State, "/h"));
+    bytes.extend(b"\r");
+    bytes.extend(mark(MarkerKind::EditorReady, ""));
+    term.feed(&bytes);
+    term.feed(&command("echo three", "three\r\n", "0"));
+    let blocks = term.blocks();
+    let commands: Vec<&str> = blocks
+        .iter()
+        .map(|block| block.info.command.as_str())
+        .collect();
+    assert_eq!(commands, vec!["echo one", "echo two", "echo three"]);
+    let ids: Vec<u64> = blocks.iter().map(|block| block.info.id.0).collect();
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(term.is_restored(blocks[0].info.id));
+    assert!(term.is_restored(blocks[1].info.id));
+    assert!(!term.is_restored(blocks[2].info.id));
+    assert_eq!(texts(&blocks[1]), vec!["two"]);
+    assert_eq!(blocks[1].info.exit, Some(3));
+    assert!(!term.restore_blocks(Vec::new()));
+}
