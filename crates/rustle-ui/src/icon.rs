@@ -27,6 +27,13 @@ pub enum Icon {
     Terminal,
     Pin,
     Incognito,
+    Folder,
+    File,
+    Flag,
+    Function,
+    Value,
+    Keyword,
+    Suggest,
 }
 
 impl Icon {
@@ -60,6 +67,13 @@ impl Icon {
             Icon::Terminal => include_bytes!("../../../assets/icons/terminal.svg"),
             Icon::Pin => include_bytes!("../../../assets/icons/pin.svg"),
             Icon::Incognito => include_bytes!("../../../assets/icons/incognito.svg"),
+            Icon::Folder => include_bytes!("../../../assets/icons/folder.svg"),
+            Icon::File => include_bytes!("../../../assets/icons/file.svg"),
+            Icon::Flag => include_bytes!("../../../assets/icons/flag.svg"),
+            Icon::Function => include_bytes!("../../../assets/icons/function.svg"),
+            Icon::Value => include_bytes!("../../../assets/icons/value.svg"),
+            Icon::Keyword => include_bytes!("../../../assets/icons/keyword.svg"),
+            Icon::Suggest => include_bytes!("../../../assets/icons/suggest.svg"),
         }
     }
 }

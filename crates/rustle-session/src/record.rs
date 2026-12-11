@@ -42,6 +42,7 @@ pub struct PaneRecord {
     pub key: PaneKey,
     pub cwd: String,
     pub shell: String,
+    pub suggestions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

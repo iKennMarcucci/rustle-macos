@@ -3961,6 +3961,8 @@ version = "0.0.0"
 name = "rustle-editor"
 version = "0.0.0"
 dependencies = [
+ "rustle-shell",
+ "serde_json",
  "unicode-segmentation",
  "unicode-width",
 ]
@@ -5829,6 +5831,8 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "rustle-editor",
+ "rustle-store",
  "serde_json",
 ]
 

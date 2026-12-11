@@ -170,6 +170,7 @@ impl Session {
                         .map(|cwd| cwd.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                     shell: pane.shell().to_string(),
+                    suggestions: pane.suggestions(),
                 }
             })
             .collect();
@@ -391,14 +392,17 @@ impl Workspace {
         let id = self.ids.next_session();
         let mut slots = Vec::new();
         for (key, blocks) in pane_blocks(&tree, blocks, RESTORED_LINES) {
-            let cwd = panes
-                .iter()
-                .find(|pane| pane.key == key && !pane.cwd.is_empty())
+            let record = panes.iter().find(|pane| pane.key == key);
+            let cwd = record
+                .filter(|pane| !pane.cwd.is_empty())
                 .map(|pane| PathBuf::from(&pane.cwd));
+            let suggestions = record.is_none_or(|pane| pane.suggestions);
             let slot = self.make_pane(id, key, cwd, true, window, cx);
             let commands = history.clone();
-            slot.view
-                .update(cx, |pane, _| pane.restore(blocks, commands));
+            slot.view.update(cx, |pane, cx| {
+                pane.restore(blocks, commands);
+                pane.set_suggestions(suggestions, cx);
+            });
             slots.push(slot);
         }
         let Some(focused) = slots.first().map(|slot| slot.key) else {
@@ -560,7 +564,9 @@ impl Workspace {
                     this.pane_focused(session, key);
                     this.sync_record(session, cx);
                 }
-                PaneEvent::TitleChanged => this.sync_record(session, cx),
+                PaneEvent::TitleChanged | PaneEvent::SuggestionsChanged => {
+                    this.sync_record(session, cx)
+                }
                 PaneEvent::BlocksFinished => this.record_blocks(session, key, &view, cx),
                 PaneEvent::StatusChanged => {}
             }

@@ -45,6 +45,7 @@ fn recorded_blocks_are_redacted_and_load_back_with_layout_and_history() {
                 key: right,
                 cwd: "/tmp".to_string(),
                 shell: "zsh".to_string(),
+                suggestions: true,
             }),
         )
         .unwrap();
@@ -201,6 +202,7 @@ fn the_tracker_sends_only_what_changed() {
         key: PaneKey(key),
         cwd: cwd.to_string(),
         shell: "/bin/zsh".to_string(),
+        suggestions: true,
     };
     let first = Snapshot {
         title: "zsh".to_string(),
@@ -319,6 +321,7 @@ fn a_resumed_tracker_sends_everything_once() {
             key: PaneKey(1),
             cwd: "/tmp".to_string(),
             shell: "zsh".to_string(),
+            suggestions: true,
         }],
     };
     let mut tracker = Tracker::resume(uid(3));

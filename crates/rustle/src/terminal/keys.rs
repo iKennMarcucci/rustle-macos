@@ -17,6 +17,7 @@ pub enum EditKey {
     Collapse,
     Search(bool),
     Page(bool),
+    Complete,
     Ignore,
 }
 
@@ -136,6 +137,7 @@ pub fn editor_key(keystroke: &Keystroke) -> Option<EditKey> {
         "pageup" => EditKey::Page(true),
         "pagedown" => EditKey::Page(false),
         "escape" => EditKey::Collapse,
+        "tab" if !shift => EditKey::Complete,
         "tab" | "insert" => EditKey::Ignore,
         other if named_key(other).is_some() => EditKey::Ignore,
         _ => return None,
@@ -248,7 +250,8 @@ mod tests {
         assert_eq!(key("ctrl-l"), Some(EditKey::ClearScreen));
         assert_eq!(key("ctrl-r"), Some(EditKey::Search(true)));
         assert_eq!(key("ctrl-t"), Some(EditKey::Ignore));
-        assert_eq!(key("tab"), Some(EditKey::Ignore));
+        assert_eq!(key("tab"), Some(EditKey::Complete));
+        assert_eq!(key("shift-tab"), Some(EditKey::Ignore));
         assert_eq!(key("f5"), Some(EditKey::Ignore));
         assert_eq!(key("escape"), Some(EditKey::Collapse));
         assert_eq!(key("a"), None);

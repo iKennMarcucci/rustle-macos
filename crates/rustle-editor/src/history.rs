@@ -95,6 +95,24 @@ impl History {
         self.entries.get(index).map(String::as_str)
     }
 
+    /// Finds the rest of the newest entry that starts with a prefix and is longer than it.
+    ///
+    /// # Arguments
+    /// * `prefix` - The typed text; blank text has no extension.
+    ///
+    /// # Returns
+    /// The text that would follow the prefix, or `None`.
+    pub fn extension(&self, prefix: &str) -> Option<&str> {
+        if prefix.trim().is_empty() {
+            return None;
+        }
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.len() > prefix.len() && entry.starts_with(prefix))
+            .map(|entry| &entry[prefix.len()..])
+    }
+
     /// Finds entries containing a query, ignoring case, newest first and each text once.
     ///
     /// # Arguments

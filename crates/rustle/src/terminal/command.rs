@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use rustle_core::color::Rgba;
 use rustle_core::theme::Theme;
+use rustle_editor::complete::{Commands, Completion, Item, Kind, Request, complete};
 use rustle_editor::{Buffer, Editor, History, Layout, cells, width};
 use rustle_shell::{
     Analysis, CommandIndex, Dialect, ShellKind, ShellMetadata, Span, SpanKind, analyze, sanitize,
@@ -12,6 +13,8 @@ use rustle_shell::{
 use rustle_term::{CursorShape, CursorSnapshot, Row, SelectionSpan, TextRun, UnderlineStyle};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::completion::{AppSources, FileCache};
+use super::generators::Outputs;
 use super::paths::PathCache;
 
 const READY_GRACE: Duration = Duration::from_millis(150);
@@ -42,6 +45,24 @@ pub struct SearchView {
     pub items: Vec<SearchItem>,
     pub selected: Option<usize>,
     pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuView {
+    pub start: usize,
+    pub query: String,
+    pub items: Vec<Item>,
+    pub first: usize,
+    pub selected: usize,
+    pub total: usize,
+}
+
+struct Menu {
+    completion: Completion,
+    selected: usize,
+    first: usize,
+    text: String,
+    cursor: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +140,12 @@ pub struct CommandLine {
     kind: ShellKind,
     metadata: Option<ShellMetadata>,
     index: Option<CommandIndex>,
+    commands: Commands,
+    files: FileCache,
+    outputs: Outputs,
+    menu: Option<Menu>,
+    dismissed: bool,
+    enabled: bool,
     generation: u64,
     paths: Arc<PathCache>,
     analysis: Option<(String, Dialect, Analysis)>,
@@ -147,6 +174,12 @@ impl CommandLine {
             kind,
             metadata: None,
             index: None,
+            commands: Commands::default(),
+            files: FileCache::default(),
+            outputs: Outputs::default(),
+            menu: None,
+            dismissed: false,
+            enabled: true,
             generation: 0,
             paths: Arc::new(PathCache::default()),
             analysis: None,
@@ -182,6 +215,8 @@ impl CommandLine {
     pub fn reset(&mut self) {
         self.metadata = None;
         self.index = None;
+        self.commands = Commands::default();
+        self.menu = None;
         self.generation += 1;
         self.queued = None;
         self.awaiting = false;
@@ -394,13 +429,283 @@ impl CommandLine {
         Arc::clone(&self.paths)
     }
 
-    /// Installs a freshly built command index, which re-lints the text.
+    /// Installs a freshly built command index and command list, which re-lints the text.
     ///
     /// # Arguments
     /// * `index` - The index.
-    pub fn set_index(&mut self, index: CommandIndex) {
+    /// * `commands` - The names to suggest, with their kinds.
+    pub fn set_index(&mut self, index: CommandIndex, commands: Commands) {
         self.index = Some(index);
+        self.commands = commands;
         self.generation += 1;
+    }
+
+    /// Computes suggestions for the word at the caret and opens the menu when they add something.
+    ///
+    /// # Arguments
+    /// * `cwd` - The shell's folder.
+    /// * `home` - The user's home folder.
+    /// * `explicit` - True for Tab, which opens for any suggestion and takes a lone one at once.
+    ///
+    /// # Returns
+    /// The generators whose output is missing or old in this folder, to run off the main thread.
+    pub fn suggest(&mut self, cwd: &Path, home: &Path, explicit: bool) -> Vec<Vec<String>> {
+        self.menu = None;
+        self.dismissed = false;
+        let comments = self.dialect().comments;
+        let buffer = self.editor.buffer();
+        if !self.enabled
+            || self.editor.searching()
+            || buffer.marked().is_some()
+            || !buffer.selection().is_empty()
+        {
+            return Vec::new();
+        }
+        let (text, cursor) = (buffer.text(), buffer.cursor());
+        let sources = AppSources {
+            commands: &self.commands,
+            files: &self.files,
+            outputs: &self.outputs,
+            cwd,
+        };
+        let request = Request {
+            text,
+            cursor,
+            cwd,
+            home,
+            comments,
+        };
+        let Some(completion) = complete(&request, &sources) else {
+            return Vec::new();
+        };
+        let mut stale: Vec<Vec<String>> = Vec::new();
+        for generator in &completion.generators {
+            if !stale.contains(&generator.script) && self.outputs.stale(cwd, &generator.script) {
+                stale.push(generator.script.clone());
+            }
+        }
+        if completion.items.is_empty() || !(explicit || worth_showing(&completion, text)) {
+            return stale;
+        }
+        if explicit && completion.items.len() == 1 {
+            self.apply(&completion, 0);
+            return self.suggest(cwd, home, false);
+        }
+        let text = text.to_string();
+        self.menu = Some(Menu {
+            completion,
+            selected: 0,
+            first: 0,
+            text,
+            cursor,
+        });
+        stale
+    }
+
+    /// Keeps a generator's output for the folder it ran in.
+    ///
+    /// # Arguments
+    /// * `cwd` - The folder.
+    /// * `script` - The generator's command line.
+    /// * `output` - What it printed.
+    ///
+    /// # Returns
+    /// True when the output changed.
+    pub fn store_output(&self, cwd: &Path, script: &[String], output: Arc<str>) -> bool {
+        self.outputs.store(cwd, script, output)
+    }
+
+    /// Tells whether fresh generator output should refresh the suggestions for a text and caret.
+    ///
+    /// # Arguments
+    /// * `text` - The text when the generator started.
+    /// * `cursor` - The caret then.
+    ///
+    /// # Returns
+    /// True while nothing changed and the menu was not dismissed.
+    pub fn wants_refresh(&self, text: &str, cursor: usize) -> bool {
+        let buffer = self.editor.buffer();
+        self.enabled
+            && !self.dismissed
+            && !self.editor.searching()
+            && buffer.text() == text
+            && buffer.cursor() == cursor
+    }
+
+    /// Turns the menu, ghost text and generators on or off for this command line.
+    ///
+    /// # Arguments
+    /// * `enabled` - True to suggest.
+    pub fn set_suggestions(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.menu = None;
+    }
+
+    /// Tells whether suggestions are on.
+    ///
+    /// # Returns
+    /// True when the menu, ghost text and generators work.
+    pub fn suggestions(&self) -> bool {
+        self.enabled
+    }
+
+    /// Tells whether the completion menu is showing for the text and caret as they stand.
+    ///
+    /// # Returns
+    /// True while the menu is open.
+    pub fn menu_open(&self) -> bool {
+        self.live_menu().is_some()
+    }
+
+    /// Closes the completion menu until the next edit.
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.dismissed = true;
+    }
+
+    /// Moves the menu selection one item, wrapping at both ends.
+    ///
+    /// # Arguments
+    /// * `forward` - True for the next, lower-ranked item.
+    /// * `rows` - How many items the menu shows at once.
+    pub fn select_completion(&mut self, forward: bool, rows: usize) {
+        if !self.menu_open() {
+            return;
+        }
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        let total = menu.completion.items.len().max(1);
+        let rows = rows.max(1);
+        menu.selected = if forward {
+            (menu.selected + 1) % total
+        } else {
+            (menu.selected + total - 1) % total
+        };
+        if menu.selected < menu.first {
+            menu.first = menu.selected;
+        } else if menu.selected >= menu.first + rows {
+            menu.first = menu.selected + 1 - rows;
+        }
+    }
+
+    /// Returns the menu items to draw.
+    ///
+    /// # Arguments
+    /// * `rows` - How many items the menu shows at once.
+    ///
+    /// # Returns
+    /// The visible window of items, or `None` while the menu is closed.
+    pub fn menu_view(&self, rows: usize) -> Option<MenuView> {
+        let menu = self.live_menu()?;
+        let items = &menu.completion.items;
+        let end = (menu.first + rows).min(items.len());
+        Some(MenuView {
+            start: menu.completion.range.start,
+            query: menu.completion.query.clone(),
+            items: items.get(menu.first..end)?.to_vec(),
+            first: menu.first,
+            selected: menu.selected,
+            total: items.len(),
+        })
+    }
+
+    /// Puts a menu item in place of the word at the caret and closes the menu.
+    ///
+    /// # Arguments
+    /// * `index` - The item, or `None` for the selected one.
+    ///
+    /// # Returns
+    /// True when an item went in.
+    pub fn accept_completion(&mut self, index: Option<usize>) -> bool {
+        if !self.menu_open() {
+            return false;
+        }
+        let Some(menu) = self.menu.take() else {
+            return false;
+        };
+        let index = index.unwrap_or(menu.selected);
+        if index >= menu.completion.items.len() {
+            return false;
+        }
+        self.apply(&menu.completion, index);
+        true
+    }
+
+    /// Returns the rest of the newest history entry that starts with the text, for the caret at its end.
+    ///
+    /// # Returns
+    /// The dimmed text to draw after the caret, or `None`.
+    pub fn ghost(&self) -> Option<&str> {
+        let buffer = self.editor.buffer();
+        if !self.enabled
+            || self.editor.searching()
+            || buffer.marked().is_some()
+            || !buffer.selection().is_empty()
+            || buffer.cursor() != buffer.text().len()
+        {
+            return None;
+        }
+        self.history.extension(buffer.text())
+    }
+
+    /// Types the ghost text, or only its next word.
+    ///
+    /// # Arguments
+    /// * `word` - True to take one word.
+    ///
+    /// # Returns
+    /// True when there was ghost text to take.
+    pub fn accept_ghost(&mut self, word: bool) -> bool {
+        let Some(tail) = self.ghost() else {
+            return false;
+        };
+        let take = if word { next_word(tail) } else { tail.len() };
+        let piece = tail[..take].to_string();
+        self.menu = None;
+        self.editor.buffer_mut().insert(&piece);
+        true
+    }
+
+    /// Returns the menu when it still matches the text and caret.
+    ///
+    /// # Returns
+    /// The menu, or `None`.
+    fn live_menu(&self) -> Option<&Menu> {
+        let menu = self.menu.as_ref()?;
+        let buffer = self.editor.buffer();
+        (!self.editor.searching()
+            && buffer.marked().is_none()
+            && buffer.selection().is_empty()
+            && buffer.cursor() == menu.cursor
+            && buffer.text() == menu.text)
+            .then_some(menu)
+    }
+
+    /// Replaces the completed word with an item and puts the caret where the item asks.
+    ///
+    /// # Arguments
+    /// * `completion` - The completion the item belongs to.
+    /// * `index` - The item.
+    fn apply(&mut self, completion: &Completion, index: usize) {
+        let Some(item) = completion.items.get(index) else {
+            return;
+        };
+        let start = completion.range.start;
+        let buffer = self.editor.buffer_mut();
+        buffer.replace(completion.range.clone(), &item.insert);
+        buffer.set_cursor(start + item.caret.unwrap_or(item.insert.len()), false);
+    }
+
+    /// Picks the grammar details for the shell's current options.
+    ///
+    /// # Returns
+    /// The dialect.
+    fn dialect(&self) -> Dialect {
+        match &self.metadata {
+            Some(metadata) => Dialect::new(self.kind, metadata),
+            None => Dialect::new(self.kind, &ShellMetadata::default()),
+        }
     }
 
     /// Tells whether the shell would run the text as it stands.
@@ -500,8 +805,14 @@ impl CommandLine {
                 }
                 builder.row
             })
-            .collect();
+            .collect::<Vec<Row>>();
         let (row, column) = self.layout.locate(text, buffer.cursor());
+        let mut rows = rows;
+        if let Some(tail) = self.ghost()
+            && let Some(last) = rows.get_mut(row)
+        {
+            append_ghost(last, column, tail, columns, theme);
+        }
         let cursor = (!self.editor.searching()).then_some(CursorSnapshot {
             row: cell(row),
             column: cell(column),
@@ -525,10 +836,7 @@ impl CommandLine {
 
     /// Re-analyzes the text when it or the dialect changed.
     fn refresh_analysis(&mut self) {
-        let dialect = match &self.metadata {
-            Some(metadata) => Dialect::new(self.kind, metadata),
-            None => Dialect::new(self.kind, &ShellMetadata::default()),
-        };
+        let dialect = self.dialect();
         let text = self.editor.buffer().text();
         let fresh = self
             .analysis
@@ -655,6 +963,77 @@ impl CommandLine {
     pub fn grace() -> Duration {
         READY_GRACE
     }
+}
+
+/// Tells whether a completion is worth opening the menu for while typing.
+///
+/// # Arguments
+/// * `completion` - The completion.
+/// * `text` - The editor text.
+///
+/// # Returns
+/// True when an item adds to the typed word and something was typed or the spec offers subcommands or values.
+fn worth_showing(completion: &Completion, text: &str) -> bool {
+    let typed = text.get(completion.range.clone()).unwrap_or_default();
+    let adds = completion
+        .items
+        .iter()
+        .any(|item| item.insert.trim_end() != typed);
+    let offered = completion
+        .items
+        .iter()
+        .any(|item| matches!(item.kind, Kind::Subcommand | Kind::Value));
+    adds && (!completion.query.is_empty() || offered)
+}
+
+/// Finds where the next word of a text ends, leading blanks included.
+///
+/// # Arguments
+/// * `text` - The text.
+///
+/// # Returns
+/// The byte length of the blanks and the word after them.
+fn next_word(text: &str) -> usize {
+    let start = text.len() - text.trim_start().len();
+    text[start..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |end| start + end)
+}
+
+/// Draws the first line of the ghost text dimmed after the caret, cut with an ellipsis at the edge.
+///
+/// # Arguments
+/// * `row` - The caret's row.
+/// * `column` - The caret's column.
+/// * `tail` - The ghost text.
+/// * `columns` - The pane width in cells.
+/// * `theme` - The UI theme.
+fn append_ghost(row: &mut Row, column: usize, tail: &str, columns: u16, theme: &Theme) {
+    let style = Style {
+        color: theme.text.tertiary,
+        bold: false,
+        italic: false,
+        underline: UnderlineStyle::None,
+        underline_color: theme.text.tertiary,
+    };
+    let mut builder = RowBuilder {
+        row: std::mem::take(row),
+        column: cell(column),
+    };
+    let limit = usize::from(columns).saturating_sub(1);
+    let line = tail.split('\n').next().unwrap_or_default();
+    let mut cut = line.len() < tail.len();
+    for grapheme in line.graphemes(true) {
+        if usize::from(builder.column) + cells(grapheme) > limit {
+            cut = true;
+            break;
+        }
+        builder.push(grapheme, &style);
+    }
+    if cut && usize::from(builder.column) < usize::from(columns) {
+        builder.push(&ELLIPSIS.to_string(), &style);
+    }
+    *row = builder.row;
 }
 
 /// Normalizes text for the editor: line breaks become newlines and other control characters go.
@@ -833,6 +1212,7 @@ mod tests {
     use rustle_core::theme::Appearance;
     use rustle_editor::Motion;
     use rustle_shell::PathScanner;
+    use std::fs;
 
     struct Names(&'static [&'static str]);
 
@@ -872,6 +1252,169 @@ mod tests {
         assert!(!line(ShellKind::Bash, "{ echo hi }").complete());
     }
 
+    fn with_commands(names: &'static [&'static str]) -> CommandLine {
+        let mut command = CommandLine::new(ShellKind::Zsh);
+        command.set_metadata(ShellMetadata {
+            path: "/bin".to_string(),
+            ..ShellMetadata::default()
+        });
+        let metadata = command.metadata().cloned().unwrap_or_default();
+        command.set_index(
+            CommandIndex::new(&metadata, &Names(names)),
+            Commands::new(&metadata, &Names(names)),
+        );
+        command
+    }
+
+    fn labels(command: &CommandLine) -> Vec<String> {
+        command
+            .menu_view(MAX_ROWS)
+            .map(|view| view.items.into_iter().map(|item| item.label).collect())
+            .unwrap_or_default()
+    }
+
+    const MAX_ROWS: usize = 8;
+
+    #[test]
+    fn typing_opens_the_menu_and_tab_takes_the_selection() {
+        let folder = std::env::temp_dir();
+        let mut command = with_commands(&["git", "gitk", "grep"]);
+        command.insert("gi");
+        command.suggest(&folder, &folder, false);
+        assert!(command.menu_open());
+        assert_eq!(labels(&command), vec!["git", "gitk"]);
+        command.select_completion(true, MAX_ROWS);
+        assert_eq!(command.menu_view(MAX_ROWS).unwrap().selected, 1);
+        command.select_completion(true, MAX_ROWS);
+        assert_eq!(command.menu_view(MAX_ROWS).unwrap().selected, 0);
+        command.select_completion(false, MAX_ROWS);
+        assert_eq!(command.menu_view(MAX_ROWS).unwrap().selected, 1);
+        command.select_completion(false, MAX_ROWS);
+        assert!(command.accept_completion(None));
+        assert_eq!(command.buffer().text(), "git ");
+        assert!(!command.menu_open());
+        command.suggest(&folder, &folder, false);
+        assert!(labels(&command).contains(&"add".to_string()));
+        let total = command.menu_view(MAX_ROWS).unwrap().total;
+        for _ in 0..MAX_ROWS + 1 {
+            command.select_completion(true, MAX_ROWS);
+        }
+        let view = command.menu_view(MAX_ROWS).unwrap();
+        assert!(total > MAX_ROWS);
+        assert_eq!(
+            (view.selected, view.first, view.items.len()),
+            (MAX_ROWS + 1, 2, MAX_ROWS)
+        );
+        command.insert("x");
+        assert!(!command.menu_open());
+        assert!(!command.accept_completion(None));
+        command.buffer_mut().delete(Motion::Left);
+        command.insert("-");
+        command.suggest(&folder, &folder, false);
+        assert!(command.menu_open(), "a typed dash lists options");
+        command.close_menu();
+        assert!(!command.menu_open());
+    }
+
+    #[test]
+    fn tab_takes_a_lone_suggestion_and_files_wait_for_typing() {
+        let folder = std::env::temp_dir().join(format!("rustle-menu-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("notes.txt"), "x").unwrap();
+        let mut command = with_commands(&["zzlocal", "git"]);
+        command.insert("zzl");
+        command.suggest(&folder, &folder, true);
+        assert_eq!(command.buffer().text(), "zzlocal ");
+        assert!(!command.menu_open(), "a bare file list waits for typing");
+        command.suggest(&folder, &folder, true);
+        assert_eq!(command.buffer().text(), "zzlocal notes.txt ");
+        command.insert("no");
+        command.suggest(&folder, &folder, false);
+        assert_eq!(labels(&command), vec!["notes.txt"]);
+        command.insert("x");
+        command.suggest(&folder, &folder, false);
+        assert!(!command.menu_open(), "nothing starts with the word");
+        let mut exact = with_commands(&["git"]);
+        exact.insert("git");
+        exact.suggest(&folder, &folder, false);
+        assert!(!exact.menu_open(), "an exact lone match adds nothing");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn generator_output_refreshes_the_menu_and_the_toggle_turns_everything_off() {
+        let folder = std::env::temp_dir().join(format!("rustle-gen-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut command = with_commands(&["git"]);
+        command.insert("git checkout ");
+        let scripts = command.suggest(&folder, &folder, false);
+        let branches = scripts
+            .iter()
+            .find(|script| script.iter().any(|word| word == "branch"))
+            .cloned()
+            .expect("git checkout asks for branches");
+        assert!(command.wants_refresh("git checkout ", 13));
+        assert!(!command.wants_refresh("git checkout", 12));
+        assert!(command.store_output(&folder, &branches, Arc::from("* main\n  feature/x\n")));
+        assert!(!command.store_output(&folder, &branches, Arc::from("* main\n  feature/x\n")));
+        let again = command.suggest(&folder, &folder, false);
+        assert!(!again.contains(&branches), "fresh output is not run again");
+        let shown = labels(&command);
+        assert!(shown.contains(&"main".to_string()) && shown.contains(&"feature/x".to_string()));
+        assert!(
+            command
+                .suggest(&std::env::temp_dir(), &folder, false)
+                .contains(&branches),
+            "another folder has its own output"
+        );
+        command.close_menu();
+        assert!(
+            !command.wants_refresh("git checkout ", 13),
+            "a dismissed menu stays closed"
+        );
+        command.set_suggestions(false);
+        assert!(!command.suggestions());
+        assert!(command.suggest(&folder, &folder, true).is_empty());
+        assert!(!command.menu_open());
+        assert!(!command.wants_refresh("git checkout ", 13));
+        command.take();
+        command.insert("git");
+        assert_eq!(command.ghost(), None);
+        command.set_suggestions(true);
+        assert_eq!(command.ghost(), Some(" checkout "));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn ghost_text_comes_from_history_and_goes_in_by_word() {
+        let theme = Theme::builtin(Appearance::Dark);
+        let mut command = line(ShellKind::Zsh, "git commit -m 'first'");
+        command.take();
+        command.insert("git c");
+        assert_eq!(command.ghost(), Some("ommit -m 'first'"));
+        let rows = command.rows(80, &theme, "");
+        assert_eq!(texts(&rows), vec!["git commit -m 'first'"]);
+        let ghost = rows.rows[0].text.last().unwrap();
+        assert_eq!(ghost.color, theme.text.tertiary);
+        assert_eq!(rows.cursor.unwrap().column, 5);
+        let narrow = command.rows(10, &theme, "");
+        assert_eq!(texts(&narrow), vec!["git commi…"]);
+        command.buffer_mut().set_cursor(0, false);
+        assert_eq!(command.ghost(), None);
+        assert!(!command.accept_ghost(false));
+        let end = command.buffer().text().len();
+        command.buffer_mut().set_cursor(end, false);
+        assert!(command.accept_ghost(true));
+        assert_eq!(command.buffer().text(), "git commit");
+        assert!(command.accept_ghost(true));
+        assert_eq!(command.buffer().text(), "git commit -m");
+        assert!(command.accept_ghost(false));
+        assert_eq!(command.buffer().text(), "git commit -m 'first'");
+        assert_eq!(command.ghost(), None);
+        assert!(command.buffer_mut().undo());
+        assert_eq!(command.buffer().text(), "git commit -m");
+    }
+
     #[test]
     fn rows_paint_roles_lint_and_the_caret() {
         let theme = Theme::builtin(Appearance::Dark);
@@ -881,7 +1424,10 @@ mod tests {
             ..ShellMetadata::default()
         });
         let metadata = command.metadata().cloned().unwrap_or_default();
-        command.set_index(CommandIndex::new(&metadata, &Names(&["ls"])));
+        command.set_index(
+            CommandIndex::new(&metadata, &Names(&["ls"])),
+            Commands::default(),
+        );
         command.buffer_mut().set_cursor(0, false);
         let rows = command.rows(80, &theme, "");
         assert_eq!(texts(&rows), vec!["gti -v 'x' && ls    ok"]);

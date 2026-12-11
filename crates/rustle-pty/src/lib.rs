@@ -1,3 +1,4 @@
+mod capture;
 mod sys;
 
 use std::fs::File;
@@ -10,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+
+pub use capture::{Capture, capture};
 
 const READ_BUFFER: usize = 64 * 1024;
 const FALLBACK_SHELL: &str = "/bin/zsh";
