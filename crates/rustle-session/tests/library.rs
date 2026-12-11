@@ -5,8 +5,8 @@ mod support;
 use std::time::Duration;
 
 use rustle_session::{
-    Library, NewSession, PaneKey, PaneRecord, PaneTree, Redactor, Retention, SessionState,
-    SplitAxis, StoreError,
+    Library, NewSession, PaneKey, PaneRecord, PaneTree, RECORDED_LINES, Redactor, Retention,
+    SessionChange, SessionState, Snapshot, SplitAxis, StoreError, Tracker, recordable,
 };
 use support::{MemoryStore, block, uid};
 
@@ -35,22 +35,24 @@ fn recorded_blocks_are_redacted_and_load_back_with_layout_and_history() {
     open(&mut library, 1, "ssh internal-host");
     let mut tree = PaneTree::new();
     let right = tree.split(PaneKey(1), SplitAxis::Horizontal).unwrap();
-    library.set_layout(&uid(1), &tree).unwrap();
     library
-        .set_pane(
+        .update(&uid(1), SessionChange::Layout(tree.to_layout()))
+        .unwrap();
+    library
+        .update(
             &uid(1),
-            PaneRecord {
+            SessionChange::Pane(PaneRecord {
                 key: right,
                 cwd: "/tmp".to_string(),
                 shell: "zsh".to_string(),
-            },
+            }),
         )
         .unwrap();
     library
         .record(
             &uid(1),
             PaneKey(1),
-            &block("ls", "a b\r\n"),
+            block("ls", "a b\r\n"),
             Some("main"),
             2_000,
         )
@@ -59,7 +61,7 @@ fn recorded_blocks_are_redacted_and_load_back_with_layout_and_history() {
         .record(
             &uid(1),
             right,
-            &block("export TOKEN=abc", "token=xyz\r\n"),
+            block("export TOKEN=abc", "token=xyz\r\n"),
             None,
             3_000,
         )
@@ -86,20 +88,25 @@ fn names_pins_states_and_search_go_through_the_store() {
     open(&mut library, 1, "zsh");
     open(&mut library, 2, "bash");
     library
-        .record(&uid(2), PaneKey(1), &block("cargo test", ""), None, 5_000)
+        .record(&uid(2), PaneKey(1), block("cargo test", ""), None, 5_000)
         .unwrap();
     library
         .rename(&uid(1), Some("  deploy internal-host "))
         .unwrap();
     library.pin(&uid(1), true).unwrap();
-    library.set_title(&uid(2), "vim").unwrap();
+    library
+        .update(
+            &uid(2),
+            SessionChange::Title("vim internal-host".to_string()),
+        )
+        .unwrap();
     library
         .set_state(&uid(2), SessionState::Closed, 6_000)
         .unwrap();
     let list = library.list().unwrap();
     assert_eq!(list[0].display_title(), "deploy *************");
     assert!(list[0].pinned);
-    assert_eq!(list[1].display_title(), "vim");
+    assert_eq!(list[1].display_title(), "vim *************");
     assert_eq!(list[1].state, SessionState::Closed);
     assert_eq!(list[1].last_active_ms, 6_000);
     assert_eq!(library.search("CARGO").unwrap(), vec![uid(2)]);
@@ -148,10 +155,76 @@ fn limits_apply_at_startup_and_while_recording() {
         .record(
             &uid(2),
             PaneKey(1),
-            &block("yes", &"y\r\n".repeat(100)),
+            block("yes", &"y\r\n".repeat(100)),
             None,
             100_001,
         )
         .unwrap();
     assert_eq!(library.store().trims, vec![(uid(2), 200)]);
+}
+
+#[test]
+fn long_blocks_keep_only_their_last_lines() {
+    let output: String = (0..RECORDED_LINES + 5)
+        .map(|index| format!("line {index}\r\n"))
+        .collect();
+    let full = block("seq", &output);
+    assert!(full.lines.len() > RECORDED_LINES);
+    let copy = recordable(&full);
+    assert_eq!(copy.lines.len(), RECORDED_LINES);
+    assert_eq!(
+        copy.lines.last().unwrap().text(),
+        full.lines.last().unwrap().text()
+    );
+    assert_eq!(copy.info, full.info);
+    let mut library = library(Retention::default());
+    open(&mut library, 1, "zsh");
+    library.record(&uid(1), PaneKey(1), full, None, 1).unwrap();
+    let restored = library.load(&uid(1)).unwrap().unwrap();
+    assert_eq!(restored.blocks[0].1.lines.len(), RECORDED_LINES);
+}
+
+#[test]
+fn the_tracker_sends_only_what_changed() {
+    let pane = |key: u32, cwd: &str| PaneRecord {
+        key: PaneKey(key),
+        cwd: cwd.to_string(),
+        shell: "/bin/zsh".to_string(),
+    };
+    let first = Snapshot {
+        title: "zsh".to_string(),
+        layout: "1".to_string(),
+        panes: vec![pane(1, "/tmp")],
+    };
+    let (mut tracker, session) = Tracker::new(uid(4), &first, 77);
+    assert_eq!(tracker.uid(), uid(4));
+    assert_eq!(session.title, "zsh");
+    assert_eq!(session.layout, "1");
+    assert_eq!(session.created_ms, 77);
+    assert_eq!(
+        tracker.changes(first.clone()),
+        vec![SessionChange::Pane(pane(1, "/tmp"))]
+    );
+    assert!(tracker.changes(first.clone()).is_empty());
+    let second = Snapshot {
+        title: "vim".to_string(),
+        layout: "h(0.5000,1,2)".to_string(),
+        panes: vec![pane(1, "/tmp"), pane(2, "/usr")],
+    };
+    assert_eq!(
+        tracker.changes(second.clone()),
+        vec![
+            SessionChange::Title("vim".to_string()),
+            SessionChange::Layout("h(0.5000,1,2)".to_string()),
+            SessionChange::Pane(pane(2, "/usr")),
+        ]
+    );
+    let moved = Snapshot {
+        panes: vec![pane(1, "/var"), pane(2, "/usr")],
+        ..second
+    };
+    assert_eq!(
+        tracker.changes(moved),
+        vec![SessionChange::Pane(pane(1, "/var"))]
+    );
 }

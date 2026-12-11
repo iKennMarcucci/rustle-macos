@@ -88,6 +88,8 @@ pub enum Text {
     AliasEmptyTitle,
     AliasEmptyBody,
     NewSession,
+    NewIncognitoSession,
+    HistoryUnavailable,
     NewJob,
     NewHost,
     NewAlias,
@@ -223,6 +225,8 @@ fn english(key: Text) -> &'static str {
         Text::AliasEmptyTitle => "No aliases yet",
         Text::AliasEmptyBody => "Create shortcuts for long commands.",
         Text::NewSession => "New session",
+        Text::NewIncognitoSession => "New Incognito Session",
+        Text::HistoryUnavailable => "Session history is unavailable, so sessions won't be saved",
         Text::NewJob => "New job",
         Text::NewHost => "New host",
         Text::NewAlias => "New alias",
@@ -344,6 +348,10 @@ fn spanish(key: Text) -> &'static str {
         Text::AliasEmptyTitle => "Aún no hay alias",
         Text::AliasEmptyBody => "Crea atajos para comandos largos.",
         Text::NewSession => "Nueva sesión",
+        Text::NewIncognitoSession => "Nueva sesión incógnito",
+        Text::HistoryUnavailable => {
+            "El historial de sesiones no está disponible, así que las sesiones no se guardarán"
+        }
         Text::NewJob => "Nueva tarea",
         Text::NewHost => "Nuevo host",
         Text::NewAlias => "Nuevo alias",

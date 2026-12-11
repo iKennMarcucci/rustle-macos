@@ -2,6 +2,7 @@ mod actions;
 mod chrome;
 mod fonts;
 mod gallery;
+mod recorder;
 mod terminal;
 mod workspace;
 
@@ -16,6 +17,8 @@ use rustle_core::theme::ThemeMode;
 use rustle_macos::{MacClickPlayer, MacSystemPreferences};
 use rustle_ui::state::{UiConfig, appearance_of};
 
+use crate::recorder::Recorder;
+use crate::terminal::state_root;
 use crate::workspace::Workspace;
 
 /// Builds the options of the main window.
@@ -68,6 +71,15 @@ fn main() {
         fonts::register(cx).ok();
         terminal::init(cx);
         actions::register(cx);
+        let (recorder, opened) = Recorder::start(state_root());
+        cx.set_global(recorder);
+        cx.on_app_quit(|cx| {
+            let flushed = cx.global::<Recorder>().query(|_| ());
+            async move {
+                flushed.await.ok();
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -75,7 +87,7 @@ fn main() {
         })
         .detach();
         cx.open_window(main_window_options(cx), |window, cx| {
-            cx.new(|cx| Workspace::new(window, cx))
+            cx.new(|cx| Workspace::new(window, cx, opened))
         })
         .detach_and_log_err(cx);
         cx.activate(true);

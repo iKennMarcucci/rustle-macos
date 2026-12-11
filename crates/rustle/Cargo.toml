@@ -23,6 +23,7 @@ rustle-pty.workspace = true
 rustle-shell.workspace = true
 rustle-editor.workspace = true
 rustle-session.workspace = true
+rustle-store.workspace = true
 futures.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true

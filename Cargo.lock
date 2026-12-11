@@ -3942,6 +3942,7 @@ dependencies = [
  "rustle-pty",
  "rustle-session",
  "rustle-shell",
+ "rustle-store",
  "rustle-term",
  "rustle-ui",
  "unicode-segmentation",

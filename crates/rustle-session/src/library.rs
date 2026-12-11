@@ -1,8 +1,8 @@
 use rustle_term::{Block, BlockKind, decode_block, encode_block};
 
 use crate::record::{
-    CommandRecord, DeleteReport, NewSession, PaneRecord, RestoredSession, SessionChange,
-    SessionState, SessionSummary, SessionUid, StoreError, Usage, duration_millis, millis,
+    CommandRecord, DeleteReport, NewSession, RestoredSession, SessionChange, SessionState,
+    SessionSummary, SessionUid, StoreError, Usage, duration_millis, millis,
 };
 use crate::redact::Redactor;
 use crate::retention::{Retention, plan};
@@ -10,6 +10,22 @@ use crate::store::SessionStore;
 use crate::tree::{PaneKey, PaneTree};
 
 const ENFORCE_STEP: u64 = 1024 * 1024;
+pub const RECORDED_LINES: usize = 10_000;
+
+/// Copies a block for recording, keeping only its last lines.
+///
+/// # Arguments
+/// * `block` - The finished block.
+///
+/// # Returns
+/// The block with at most `RECORDED_LINES` output lines.
+pub fn recordable(block: &Block) -> Block {
+    let start = block.lines.len().saturating_sub(RECORDED_LINES);
+    Block {
+        info: block.info.clone(),
+        lines: block.lines[start..].to_vec(),
+    }
+}
 
 pub struct Library<S> {
     store: S,
@@ -80,7 +96,7 @@ impl<S: SessionStore> Library<S> {
     /// # Arguments
     /// * `uid` - The session.
     /// * `pane` - The pane that ran it.
-    /// * `block` - The block; secrets are hidden in a copy before writing.
+    /// * `block` - The block; only its last `RECORDED_LINES` lines are kept, with secrets hidden.
     /// * `branch` - The git branch of its folder, if any.
     /// * `now_ms` - The current time in Unix milliseconds.
     ///
@@ -90,11 +106,12 @@ impl<S: SessionStore> Library<S> {
         &mut self,
         uid: &SessionUid,
         pane: PaneKey,
-        block: &Block,
+        mut block: Block,
         branch: Option<&str>,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        let mut block = block.clone();
+        let excess = block.lines.len().saturating_sub(RECORDED_LINES);
+        block.lines.drain(..excess);
         self.redactor.block(&mut block);
         let command = CommandRecord {
             pane,
@@ -120,42 +137,23 @@ impl<S: SessionStore> Library<S> {
         Ok(())
     }
 
-    /// Updates a session's title as the shell or program sets it.
+    /// Stores a change to a session, hiding secrets in titles.
     ///
     /// # Arguments
     /// * `uid` - The session.
-    /// * `title` - The new title; secrets are hidden.
+    /// * `change` - The new title, name, layout, pane, state, pin or activity time.
     ///
     /// # Errors
     /// Returns the storage failure.
-    pub fn set_title(&mut self, uid: &SessionUid, title: &str) -> Result<(), StoreError> {
-        let title = self.redactor.text(title);
-        self.store.change(uid, &SessionChange::Title(title))
-    }
-
-    /// Saves a session's pane layout.
-    ///
-    /// # Arguments
-    /// * `uid` - The session.
-    /// * `tree` - The pane tree.
-    ///
-    /// # Errors
-    /// Returns the storage failure.
-    pub fn set_layout(&mut self, uid: &SessionUid, tree: &PaneTree) -> Result<(), StoreError> {
-        self.store
-            .change(uid, &SessionChange::Layout(tree.to_layout()))
-    }
-
-    /// Saves where a pane's shell is and which shell it runs.
-    ///
-    /// # Arguments
-    /// * `uid` - The session.
-    /// * `pane` - The pane's key, folder and shell.
-    ///
-    /// # Errors
-    /// Returns the storage failure.
-    pub fn set_pane(&mut self, uid: &SessionUid, pane: PaneRecord) -> Result<(), StoreError> {
-        self.store.change(uid, &SessionChange::Pane(pane))
+    pub fn update(&mut self, uid: &SessionUid, change: SessionChange) -> Result<(), StoreError> {
+        let change = match change {
+            SessionChange::Title(title) => SessionChange::Title(self.redactor.text(&title)),
+            SessionChange::CustomTitle(name) => {
+                SessionChange::CustomTitle(name.map(|name| self.redactor.text(&name)))
+            }
+            other => other,
+        };
+        self.store.change(uid, &change)
     }
 
     /// Marks a session open again or closed.

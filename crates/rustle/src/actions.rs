@@ -20,6 +20,7 @@ actions!(
         ShowControl,
         ShowAlias,
         NewSession,
+        NewIncognitoSession,
         ClosePane,
         SplitRight,
         SplitDown,
@@ -79,6 +80,7 @@ pub fn register(cx: &mut App) {
         KeyBinding::new("cmd-3", ShowControl, None),
         KeyBinding::new("cmd-4", ShowAlias, None),
         KeyBinding::new("cmd-t", NewSession, None),
+        KeyBinding::new("cmd-shift-n", NewIncognitoSession, None),
     ]);
     rebuild_menus(cx);
 }
@@ -119,6 +121,7 @@ pub fn rebuild_menus(cx: &mut App) {
         ]),
         Menu::new(cx.tr(Text::MenuFile)).items([
             MenuItem::action(cx.tr(Text::NewSession), NewSession),
+            MenuItem::action(cx.tr(Text::NewIncognitoSession), NewIncognitoSession),
             MenuItem::separator(),
             MenuItem::action(cx.tr(Text::SplitRight), SplitRight),
             MenuItem::action(cx.tr(Text::SplitDown), SplitDown),

@@ -18,13 +18,14 @@ use rustle_core::theme::Theme;
 use rustle_editor::{Motion, byte_to_utf16, utf16_to_byte, width};
 use rustle_macos::MacSystemPreferences;
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, user_shell};
+use rustle_session::recordable;
 use rustle_shell::{
     CommandIndex, Delivery, LaunchRequest, ShellKind, ShellMetadata, deliver, launch, run_file,
     sanitize,
 };
 use rustle_term::{
-    BlockId, GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent, Palette,
-    Phase, ScrollTarget, SelectionKind, SharedTerminal, Side, Terminal, TerminalEvent,
+    Block, BlockId, GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent,
+    Palette, Phase, ScrollTarget, SelectionKind, SharedTerminal, Side, Terminal, TerminalEvent,
     ViewportPoint, encode_alternate_scroll, encode_mouse,
 };
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant};
@@ -89,6 +90,7 @@ pub enum PaneEvent {
     TitleChanged,
     StatusChanged,
     Focused,
+    BlocksFinished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +150,9 @@ pub struct TerminalPane {
     search_anchor: Option<Point<Pixels>>,
     command: CommandLine,
     start_cwd: Option<PathBuf>,
+    recording: bool,
+    recorded_through: u64,
+    finished: Vec<(Block, Option<String>)>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +163,17 @@ impl Focusable for TerminalPane {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Returns the id of the newest finished block.
+///
+/// # Arguments
+/// * `terminal` - The terminal.
+///
+/// # Returns
+/// The id, or 0 before any block finished.
+fn last_block_id(terminal: &Terminal) -> u64 {
+    terminal.blocks().last().map_or(0, |block| block.info.id.0)
 }
 
 /// Builds the terminal palette from the UI theme.
@@ -297,6 +313,9 @@ impl TerminalPane {
             search_anchor: None,
             command: CommandLine::new(ShellKind::Other),
             start_cwd: cwd,
+            recording: false,
+            recorded_through: 0,
+            finished: Vec::new(),
             io: None,
             _subscriptions: subscriptions,
         };
@@ -315,6 +334,57 @@ impl TerminalPane {
         } else {
             Some(PathBuf::from(reported))
         }
+    }
+
+    /// Returns the name of the shell the pane runs.
+    ///
+    /// # Returns
+    /// The shell's file name, such as `zsh`.
+    pub fn shell(&self) -> &str {
+        &self.shell
+    }
+
+    /// Starts or stops handing finished blocks over for recording; blocks already shown are skipped.
+    ///
+    /// # Arguments
+    /// * `recording` - True to collect blocks that finish from now on.
+    pub fn set_recording(&mut self, recording: bool) {
+        self.recording = recording;
+        self.finished.clear();
+        self.recorded_through = last_block_id(&self.terminal.lock());
+    }
+
+    /// Takes the blocks that finished since the last call, for recording.
+    ///
+    /// # Returns
+    /// Each block, cut to its last lines, with its folder's git branch when known.
+    pub fn take_finished(&mut self) -> Vec<(Block, Option<String>)> {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// Collects blocks that finished since the last check while recording.
+    ///
+    /// # Arguments
+    /// * `terminal` - The locked terminal.
+    ///
+    /// # Returns
+    /// True when new blocks were collected.
+    fn collect_finished(&mut self, terminal: &Terminal) -> bool {
+        let through = self.recorded_through;
+        self.recorded_through = through.max(last_block_id(terminal));
+        if !self.recording {
+            return false;
+        }
+        let before = self.finished.len();
+        for block in terminal
+            .blocks()
+            .iter()
+            .filter(|block| block.info.id.0 > through)
+        {
+            let branch = self.view.known_branch(&block.info.cwd);
+            self.finished.push((recordable(block), branch));
+        }
+        self.finished.len() > before
     }
 
     /// Returns where the pane was last laid out.
@@ -720,15 +790,21 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn sync_terminal(&mut self, cx: &mut Context<Self>) {
-        let (events, dirty, deadline, markers) = {
-            let mut terminal = self.terminal.lock();
+        let terminal = self.terminal.clone();
+        let (events, dirty, deadline, markers, finished) = {
+            let mut terminal = terminal.lock();
+            let finished = self.collect_finished(&terminal);
             (
                 terminal.take_events(),
                 terminal.take_dirty(),
                 terminal.sync_deadline(),
                 terminal.take_markers(),
+                finished,
             )
         };
+        if finished {
+            cx.emit(PaneEvent::BlocksFinished);
+        }
         self.on_markers(markers, cx);
         for event in events {
             match event {
@@ -1462,6 +1538,7 @@ impl TerminalPane {
         self.start_cwd = self.cwd();
         self.terminal =
             SharedTerminal::new(Terminal::new(size, palette(cx.theme()), HISTORY_LINES));
+        self.recorded_through = 0;
         self.pty = None;
         self.io = None;
         self.title = None;

@@ -1,16 +1,19 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
-use std::path::PathBuf;
-
+use futures::channel::oneshot;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity,
+    Animation, AnimationExt, AnyElement, App, AppContext, Axis, Context, DragMoveEvent, Entity,
     FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px, relative,
+    Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use rustle_core::i18n::Text;
 use rustle_core::ids::{IdAllocator, SessionId};
 use rustle_core::metrics::{CubicBezier, Motion, font_size, font_weight, size, spacing};
-use rustle_session::{Branch, CloseOutcome, Direction, PaneKey, PaneNode, PaneTree, SplitAxis};
+use rustle_session::{
+    Branch, CloseOutcome, Direction, PaneKey, PaneNode, PaneRecord, PaneTree, SessionState,
+    SessionUid, Snapshot, SplitAxis, StoreError, Tracker,
+};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton, PressKeepsFocus};
 use rustle_ui::icon::Icon;
 use rustle_ui::input::TextInput;
@@ -20,11 +23,12 @@ use rustle_ui::overlay::{ToastKind, ToastStack, toast_stack};
 use rustle_ui::state::{ToHsla, UiExt, UiState, appearance_of, set_system_appearance};
 
 use crate::actions::{
-    ClosePane, CloseSession, CloseWindow, Minimize, NewSession, SelectPaneAbove, SelectPaneBelow,
-    SelectPaneLeft, SelectPaneRight, ShowAlias, ShowControl, ShowJobs, ShowSessions, SplitDown,
-    SplitRight, ToggleSidebar,
+    ClosePane, CloseSession, CloseWindow, Minimize, NewIncognitoSession, NewSession,
+    SelectPaneAbove, SelectPaneBelow, SelectPaneLeft, SelectPaneRight, ShowAlias, ShowControl,
+    ShowJobs, ShowSessions, SplitDown, SplitRight, ToggleSidebar,
 };
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
+use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
 
 const SIDEBAR_DRAG: &str = "sidebar";
@@ -32,6 +36,7 @@ const SPLIT_DRAG_PREFIX: &str = "split:";
 const MIN_PANE_WIDTH: f32 = 120.0;
 const MIN_PANE_HEIGHT: f32 = 80.0;
 const INACTIVE_SCRIM: f32 = 0.35;
+const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -116,9 +121,44 @@ struct Session {
     tree: PaneTree,
     panes: Vec<PaneSlot>,
     focused: PaneKey,
+    tracker: Option<Tracker>,
+    layout_save: Option<Task<()>>,
 }
 
 impl Session {
+    /// Describes the session as the store keeps it.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// The focused pane's title, the layout and each pane's folder and shell.
+    fn snapshot(&self, cx: &App) -> Snapshot {
+        let panes = self
+            .panes
+            .iter()
+            .map(|slot| {
+                let pane = slot.view.read(cx);
+                PaneRecord {
+                    key: slot.key,
+                    cwd: pane
+                        .cwd()
+                        .map(|cwd| cwd.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    shell: pane.shell().to_string(),
+                }
+            })
+            .collect();
+        Snapshot {
+            title: self
+                .focused_pane()
+                .map(|pane| pane.read(cx).title())
+                .unwrap_or_default(),
+            layout: self.tree.to_layout(),
+            panes,
+        }
+    }
+
     /// Returns the view of a pane.
     ///
     /// # Arguments
@@ -205,9 +245,15 @@ impl Workspace {
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     ///
+    /// * `opened` - Says whether the session store opened.
+    ///
     /// # Returns
     /// The workspace, observing the system appearance and the UI language.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opened: oneshot::Receiver<Result<(), StoreError>>,
+    ) -> Self {
         let placeholder = cx.tr(Text::Search);
         let search = cx.new(|cx| TextInput::new(placeholder, cx));
         let subscriptions = vec![
@@ -235,27 +281,161 @@ impl Workspace {
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };
-        workspace.new_session(window, cx);
+        workspace.watch_store(opened, cx);
+        workspace.new_session(false, window, cx);
         workspace
+    }
+
+    /// Warns once when the session store could not open, since nothing will be saved.
+    ///
+    /// # Arguments
+    /// * `opened` - The store's reply.
+    /// * `cx` - The view's context.
+    fn watch_store(
+        &self,
+        opened: oneshot::Receiver<Result<(), StoreError>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if matches!(opened.await, Ok(Ok(()))) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let message = cx.tr(Text::HistoryUnavailable);
+                this.toasts
+                    .update(cx, |toasts, cx| toasts.push(ToastKind::Error, message, cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens a session with a fresh login shell and focuses it.
     ///
     /// # Arguments
+    /// * `incognito` - True to keep the session out of the store.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
-    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_session(&mut self, incognito: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.ids.next_session();
         let tree = PaneTree::new();
         let key = tree.leaves()[0];
-        let slot = self.make_pane(id, key, None, window, cx);
+        let uid = if incognito { None } else { recording_uid(cx) };
+        let slot = self.make_pane(id, key, None, uid.is_some(), window, cx);
         self.sessions.push(Session {
             id,
             tree,
             panes: vec![slot],
             focused: key,
+            tracker: None,
+            layout_save: None,
         });
+        if let Some(uid) = uid {
+            self.start_record(id, uid, cx);
+        }
         self.activate(id, window, cx);
+    }
+
+    /// Creates the stored session and starts following its changes.
+    ///
+    /// # Arguments
+    /// * `id` - The open session.
+    /// * `uid` - Its new stored id.
+    /// * `cx` - The view's context.
+    fn start_record(&mut self, id: SessionId, uid: SessionUid, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.session(id).map(|session| session.snapshot(cx)) else {
+            return;
+        };
+        let (tracker, row) = Tracker::new(uid, &snapshot, now_ms());
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| library.open(row));
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.tracker = Some(tracker);
+        }
+        self.sync_record(id, cx);
+    }
+
+    /// Stores what changed in a recorded session: title, layout, pane folders.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `cx` - The view's context.
+    fn sync_record(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let Some(snapshot) = self
+            .session(id)
+            .filter(|session| session.tracker.is_some())
+            .map(|session| session.snapshot(cx))
+        else {
+            return;
+        };
+        let Some(tracker) = self
+            .session_mut(id)
+            .and_then(|session| session.tracker.as_mut())
+        else {
+            return;
+        };
+        let changes = tracker.changes(snapshot);
+        let uid = tracker.uid();
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| {
+                changes
+                    .into_iter()
+                    .try_for_each(|change| library.update(&uid, change))
+            });
+        }
+    }
+
+    /// Stores the blocks a pane finished, then the session's new state.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `key` - The pane.
+    /// * `view` - The pane's view.
+    /// * `cx` - The view's context.
+    fn record_blocks(
+        &mut self,
+        id: SessionId,
+        key: PaneKey,
+        view: &Entity<TerminalPane>,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = view.update(cx, |pane, _| pane.take_finished());
+        let Some(uid) = self
+            .session(id)
+            .and_then(|session| session.tracker.as_ref())
+            .map(Tracker::uid)
+        else {
+            return;
+        };
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| {
+                blocks.into_iter().try_for_each(|(block, branch)| {
+                    library.record(&uid, key, block, branch.as_deref(), now_ms())
+                })
+            });
+        }
+        self.sync_record(id, cx);
+    }
+
+    /// Stores a session's layout once its dividers stop moving.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `cx` - The view's context.
+    fn schedule_layout_save(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAYOUT_SAVE_DELAY).await;
+            this.update(cx, |this, cx| this.sync_record(id, cx)).ok();
+        });
+        if let Some(session) = self.session_mut(id)
+            && session.tracker.is_some()
+        {
+            session.layout_save = Some(task);
+        }
     }
 
     /// Creates a pane view and follows its events.
@@ -264,6 +444,7 @@ impl Workspace {
     /// * `session` - The session that owns the pane.
     /// * `key` - The pane's key in the session tree.
     /// * `cwd` - The folder its shell starts in.
+    /// * `record` - True when its finished blocks are stored.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     ///
@@ -274,13 +455,24 @@ impl Workspace {
         session: SessionId,
         key: PaneKey,
         cwd: Option<PathBuf>,
+        record: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneSlot {
-        let view = cx.new(|cx| TerminalPane::new(cwd, window, cx));
-        let subscription = cx.subscribe(&view, move |this, _, event: &PaneEvent, cx| {
-            if *event == PaneEvent::Focused {
-                this.pane_focused(session, key);
+        let view = cx.new(|cx| {
+            let mut pane = TerminalPane::new(cwd, window, cx);
+            pane.set_recording(record);
+            pane
+        });
+        let subscription = cx.subscribe(&view, move |this, view, event: &PaneEvent, cx| {
+            match event {
+                PaneEvent::Focused => {
+                    this.pane_focused(session, key);
+                    this.sync_record(session, cx);
+                }
+                PaneEvent::TitleChanged => this.sync_record(session, cx),
+                PaneEvent::BlocksFinished => this.record_blocks(session, key, &view, cx),
+                PaneEvent::StatusChanged => {}
             }
             cx.notify();
         });
@@ -305,6 +497,17 @@ impl Workspace {
     }
 
     /// Finds a session.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    ///
+    /// # Returns
+    /// The session, if open.
+    fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// Finds a session to change it.
     ///
     /// # Arguments
     /// * `id` - The session.
@@ -351,7 +554,7 @@ impl Workspace {
         let Some(session) = self.active_session() else {
             return;
         };
-        let (id, target) = (session.id, session.focused);
+        let (id, target, record) = (session.id, session.focused, session.tracker.is_some());
         let Some(pane) = session.pane(target) else {
             return;
         };
@@ -370,12 +573,13 @@ impl Workspace {
         else {
             return;
         };
-        let slot = self.make_pane(id, key, cwd, window, cx);
+        let slot = self.make_pane(id, key, cwd, record, window, cx);
         let focus = slot.view.focus_handle(cx);
         if let Some(session) = self.session_mut(id) {
             session.panes.push(slot);
             session.focused = key;
         }
+        self.sync_record(id, cx);
         focus.focus(window, cx);
         cx.notify();
     }
@@ -401,6 +605,7 @@ impl Workspace {
                 if let Some(pane) = session.pane(focus) {
                     pane.focus_handle(cx).focus(window, cx);
                 }
+                self.sync_record(id, cx);
                 cx.notify();
             }
             CloseOutcome::Last => self.close_session(id, window, cx),
@@ -471,6 +676,7 @@ impl Workspace {
                 .tree
                 .set_ratio(path, f32::from(offset) / length, minimum / length)
         {
+            self.schedule_layout_save(id, cx);
             cx.notify();
         }
     }
@@ -482,10 +688,15 @@ impl Workspace {
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     fn close_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_record(id, cx);
         let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
             return;
         };
-        self.sessions.remove(index);
+        let session = self.sessions.remove(index);
+        if let (Some(tracker), Some(recorder)) = (&session.tracker, cx.try_global::<Recorder>()) {
+            let uid = tracker.uid();
+            recorder.write(move |library| library.set_state(&uid, SessionState::Closed, now_ms()));
+        }
         if self.active == Some(id) {
             self.active = None;
             let neighbor = self
@@ -631,7 +842,7 @@ impl Workspace {
     /// * `cx` - The view's context.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab {
-            SidebarTab::Sessions => self.new_session(window, cx),
+            SidebarTab::Sessions => self.new_session(false, window, cx),
             _ => self.coming_soon(cx),
         }
     }
@@ -977,9 +1188,9 @@ impl Workspace {
                             Button::new("pane-new-session", cx.tr(Text::NewSession))
                                 .variant(ButtonVariant::Primary)
                                 .icon(Icon::Plus)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.new_session(window, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_session(false, window, cx)
+                                })),
                         ),
                     )
                     .into_any_element(),
@@ -1010,7 +1221,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowAlias, _, cx| this.show_tab(SidebarTab::Alias, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewSession, window, cx| this.new_session(false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewIncognitoSession, window, cx| {
+                this.new_session(true, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &CloseSession, window, cx| this.close_active(window, cx)),
             )
@@ -1057,4 +1273,16 @@ impl Render for Workspace {
             .child(self.render_pane(cx))
             .child(self.toasts.clone())
     }
+}
+
+/// Draws an id for a new recorded session when the store runs.
+///
+/// # Arguments
+/// * `cx` - Application context.
+///
+/// # Returns
+/// The id, or `None` without a store or a random source.
+fn recording_uid(cx: &App) -> Option<SessionUid> {
+    cx.try_global::<Recorder>()?;
+    new_uid().ok()
 }

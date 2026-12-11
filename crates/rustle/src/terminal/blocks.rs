@@ -984,6 +984,17 @@ impl BlockView {
         entry.value.clone()
     }
 
+    /// Returns the git branch last read for a folder, without asking for a read.
+    ///
+    /// # Arguments
+    /// * `cwd` - The folder.
+    ///
+    /// # Returns
+    /// The branch, or `None` when unknown or not a repository.
+    pub fn known_branch(&self, cwd: &str) -> Option<String> {
+        self.branches.get(cwd).and_then(|entry| entry.value.clone())
+    }
+
     /// Takes the folders whose git branch the last frames needed and did not know.
     ///
     /// # Returns

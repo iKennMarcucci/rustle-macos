@@ -395,12 +395,14 @@ fn the_library_records_redacted_blocks_and_enforces_limits() {
     library.open(new_session(1)).unwrap();
     let mut tree = PaneTree::new();
     tree.split(PaneKey(1), SplitAxis::Vertical).unwrap();
-    library.set_layout(&uid(1), &tree).unwrap();
+    library
+        .update(&uid(1), SessionChange::Layout(tree.to_layout()))
+        .unwrap();
     library
         .record(
             &uid(1),
             PaneKey(1),
-            &block(
+            block(
                 "export GITHUB_TOKEN=hunter2hunter2",
                 "password=swordfish\r\n",
             ),
@@ -411,7 +413,7 @@ fn the_library_records_redacted_blocks_and_enforces_limits() {
     for round in 0..40u64 {
         let noisy = block("cat noise", &noisy_output(round, 600));
         library
-            .record(&uid(1), PaneKey(2), &noisy, None, 20_001)
+            .record(&uid(1), PaneKey(2), noisy, None, 20_001)
             .unwrap();
     }
     let usage = library.usage().unwrap();
