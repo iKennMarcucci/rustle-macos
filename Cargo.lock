@@ -3939,6 +3939,7 @@ dependencies = [
  "rustle-core",
  "rustle-macos",
  "rustle-pty",
+ "rustle-shell",
  "rustle-term",
  "rustle-ui",
 ]
@@ -3987,6 +3988,9 @@ version = "0.0.0"
 [[package]]
 name = "rustle-shell"
 version = "0.0.0"
+dependencies = [
+ "rustle-core",
+]
 
 [[package]]
 name = "rustle-store"

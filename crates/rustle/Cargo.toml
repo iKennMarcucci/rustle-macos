@@ -22,5 +22,8 @@ rustle-term.workspace = true
 rustle-pty.workspace = true
 futures.workspace = true
 
+[dev-dependencies]
+rustle-shell.workspace = true
+
 [lints]
 workspace = true

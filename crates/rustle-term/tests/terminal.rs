@@ -1,32 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod support;
+
+use support::terminal;
+
 use rustle_core::color::Rgba;
 use rustle_term::{
     GridSize, LinkKind, Palette, ScrollTarget, SelectionKind, Side, Terminal, TerminalEvent,
     UnderlineStyle, ViewportPoint,
 };
-
-fn palette() -> Palette {
-    let mut ansi = [Rgba::from_hex(0x808080); 16];
-    ansi[1] = Rgba::from_hex(0xF0727A);
-    Palette {
-        ansi,
-        foreground: Rgba::from_hex(0xE8EAED),
-        background: Rgba::from_hex(0x0A0C0F),
-        cursor: Rgba::from_hex(0x1597C1),
-        link: Rgba::from_hex(0x3DB6E0),
-    }
-}
-
-fn terminal(columns: u16, rows: u16) -> Terminal {
-    let size = GridSize {
-        columns,
-        rows,
-        cell_width: 8,
-        cell_height: 16,
-    };
-    Terminal::new(size, palette(), 1000)
-}
 
 fn point(row: u16, column: u16) -> ViewportPoint {
     ViewportPoint { row, column }

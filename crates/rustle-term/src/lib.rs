@@ -2,6 +2,7 @@
 
 mod input;
 mod links;
+mod markers;
 mod palette;
 mod shared;
 mod snapshot;

@@ -7,9 +7,11 @@ use alacritty_terminal::index::{Column, Line, Point, Side as GridSide};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Handler, Processor, StdSyncHandler};
+use rustle_core::shell::ShellMarker;
 
 use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
+use crate::markers::MarkerScanner;
 use crate::palette::{ColorResolver, Palette, to_rgb};
 use crate::snapshot::{self, LinkMarks, Snapshot, line_to_viewport, viewport_to_line};
 use crate::utf8::Utf8Carry;
@@ -105,6 +107,8 @@ pub struct Terminal {
     parser: Processor<StdSyncHandler>,
     events: Receiver<Event>,
     carry: Utf8Carry,
+    scanner: Option<MarkerScanner>,
+    markers: Vec<ShellMarker>,
     replies: Vec<u8>,
     notices: Vec<TerminalEvent>,
     size: GridSize,
@@ -134,6 +138,8 @@ impl Terminal {
             parser: Processor::new(),
             events,
             carry: Utf8Carry::default(),
+            scanner: None,
+            markers: Vec::new(),
             replies: Vec::new(),
             notices: Vec::new(),
             size,
@@ -153,11 +159,43 @@ impl Terminal {
             carry,
             parser,
             term,
+            scanner,
+            markers,
             ..
         } = self;
-        carry.split(bytes, |chunk| parser.advance(term, chunk));
+        carry.split(bytes, |chunk| match scanner {
+            Some(scanner) => scanner.split(chunk, |part, marker| {
+                parser.advance(term, part);
+                markers.extend(marker);
+            }),
+            None => parser.advance(term, chunk),
+        });
         self.dirty |= self.parser.sync_bytes_count() < bytes.len();
         self.drain_events();
+    }
+
+    /// Starts recognizing shell integration markers that carry this nonce.
+    ///
+    /// # Arguments
+    /// * `nonce` - The nonce given to the shell; markers with any other nonce are ignored.
+    pub fn set_marker_nonce(&mut self, nonce: &str) {
+        self.scanner = Some(MarkerScanner::new(nonce));
+    }
+
+    /// Takes the shell integration markers parsed since the last call.
+    ///
+    /// # Returns
+    /// The markers in stream order.
+    pub fn take_markers(&mut self) -> Vec<ShellMarker> {
+        std::mem::take(&mut self.markers)
+    }
+
+    /// Counts markers rejected for a wrong nonce or a malformed payload.
+    ///
+    /// # Returns
+    /// Zero when markers are not being recognized.
+    pub fn foreign_markers(&self) -> usize {
+        self.scanner.as_ref().map_or(0, MarkerScanner::foreign)
     }
 
     /// Shows a carried partial character as U+FFFD once the PTY reaches end of file.
