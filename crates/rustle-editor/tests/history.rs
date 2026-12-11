@@ -39,6 +39,18 @@ fn matches_are_newest_first_case_insensitive_and_unique() {
 }
 
 #[test]
+fn extensions_come_from_the_newest_longer_entry_with_the_prefix() {
+    let history = history(&["git status", "git commit -m 'first'", "ls -la", "git co"]);
+    assert_eq!(history.extension("git c"), Some("o"));
+    assert_eq!(history.extension("git co"), Some("mmit -m 'first'"));
+    assert_eq!(history.extension("git s"), Some("tatus"));
+    assert_eq!(history.extension("ls -la"), None);
+    assert_eq!(history.extension("Git"), None);
+    assert_eq!(history.extension(" "), None);
+    assert_eq!(history.extension(""), None);
+}
+
+#[test]
 fn walking_back_and_forward_restores_the_draft() {
     let history = history(&["one", "two"]);
     let mut walk = Walk::default();

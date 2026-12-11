@@ -17,6 +17,7 @@ use words::Word;
 
 pub const MAX_ITEMS: usize = 50;
 const DEFAULT_PRIORITY: u8 = 50;
+const KNOWN_PRIORITY: u8 = 51;
 const CURSOR_MARK: &str = "{cursor}";
 const SPECIAL: &[char] = &[
     ' ', '\t', '\n', '\'', '"', '\\', '$', '`', '!', '&', ';', '|', '(', ')', '<', '>', '*', '?',
@@ -173,7 +174,7 @@ pub fn complete(request: &Request<'_>, sources: &dyn Sources) -> Option<Completi
             found
         }
     };
-    let items = rank(candidates, &query, current.quote, sources);
+    let items = rank(candidates, &query, current.quote);
     Some(Completion {
         range,
         query,
@@ -230,12 +231,17 @@ fn command_candidates(query: &str, request: &Request<'_>, sources: &dyn Sources)
         .iter()
         .filter(|entry| entry.name.to_lowercase().starts_with(&lower))
         .map(|entry| {
-            Candidate::new(
-                entry.kind,
-                vec![entry.name.clone()],
-                entry.detail.clone(),
-                " ",
-            )
+            let described = match &entry.detail {
+                None if entry.kind == Kind::Command => sources.describe(&entry.name),
+                _ => None,
+            };
+            let known = described.is_some();
+            let detail = described.or_else(|| entry.detail.clone());
+            let mut candidate = Candidate::new(entry.kind, vec![entry.name.clone()], detail, " ");
+            if known {
+                candidate.priority = KNOWN_PRIORITY;
+            }
+            candidate
         })
         .collect()
 }
@@ -537,16 +543,10 @@ fn matches(name: &str, query: &str, exact_case: bool) -> Option<bool> {
 /// * `candidates` - Everything the context allows.
 /// * `query` - The typed word.
 /// * `style` - The word's quoting.
-/// * `sources` - Fills command descriptions.
 ///
 /// # Returns
 /// At most [`MAX_ITEMS`] items, best first, without duplicate inserts.
-fn rank(
-    candidates: Vec<Candidate>,
-    query: &str,
-    style: Option<Quote>,
-    sources: &dyn Sources,
-) -> Vec<Item> {
+fn rank(candidates: Vec<Candidate>, query: &str, style: Option<Quote>) -> Vec<Item> {
     let mut scored: Vec<(bool, bool, Candidate, String)> = candidates
         .into_iter()
         .filter_map(|candidate| {
@@ -592,15 +592,10 @@ fn rank(
             continue;
         }
         let label = candidate.label.unwrap_or(name);
-        let detail = match candidate.detail {
-            Some(detail) => Some(detail),
-            None if candidate.kind == Kind::Command => sources.describe(&label),
-            None => None,
-        };
         items.push(Item {
             kind: candidate.kind,
             label,
-            detail,
+            detail: candidate.detail,
             insert,
             caret,
         });

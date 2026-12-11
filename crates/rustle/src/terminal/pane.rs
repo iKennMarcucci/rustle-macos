@@ -15,6 +15,7 @@ use rustle_core::metrics::{font_size, radius, spacing, terminal_font};
 use rustle_core::ports::SystemPreferences;
 use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_core::theme::Theme;
+use rustle_editor::complete::{Commands, Kind};
 use rustle_editor::{Motion, byte_to_utf16, utf16_to_byte, width};
 use rustle_macos::MacSystemPreferences;
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, user_shell};
@@ -75,6 +76,9 @@ const SEARCH_ROWS: usize = 8;
 const SEARCH_MAX_WIDTH: f32 = 720.0;
 const SEARCH_ICON: f32 = 14.0;
 const CARET_WIDTH: f32 = 1.5;
+const MENU_ROWS: usize = 8;
+const MENU_MAX_WIDTH: f32 = 560.0;
+const MENU_ICON: f32 = 14.0;
 const FALLBACK_LOCALE: &str = "en_US.UTF-8";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +151,7 @@ pub struct TerminalPane {
     index_task: Option<Task<()>>,
     history_task: Option<Task<()>>,
     search_above: bool,
+    completions_above: bool,
     search_anchor: Option<Point<Pixels>>,
     command: CommandLine,
     start_cwd: Option<PathBuf>,
@@ -175,6 +180,48 @@ impl Focusable for TerminalPane {
 /// The id, or 0 before any block finished.
 fn last_block_id(terminal: &Terminal) -> u64 {
     terminal.blocks().last().map_or(0, |block| block.info.id.0)
+}
+
+/// Picks the menu icon for a kind of suggestion.
+///
+/// # Arguments
+/// * `kind` - What the suggestion is.
+///
+/// # Returns
+/// The icon.
+fn kind_icon(kind: Kind) -> Icon {
+    match kind {
+        Kind::Subcommand => Icon::ChevronRight,
+        Kind::Value => Icon::Value,
+        Kind::Folder => Icon::Folder,
+        Kind::File => Icon::File,
+        Kind::Option => Icon::Flag,
+        Kind::Alias => Icon::Alias,
+        Kind::Function => Icon::Function,
+        Kind::Keyword => Icon::Keyword,
+        Kind::Command | Kind::Builtin => Icon::Terminal,
+    }
+}
+
+/// Measures the part of a menu label that matches the typed word, ignoring ASCII case.
+///
+/// # Arguments
+/// * `label` - The shown label.
+/// * `query` - The typed word; for paths only the part after the last `/` matches file names.
+///
+/// # Returns
+/// The matched byte length, or `None`.
+fn matched(label: &str, query: &str) -> Option<usize> {
+    let name = query.rsplit('/').next().unwrap_or(query);
+    [query, name]
+        .into_iter()
+        .find(|part| {
+            !part.is_empty()
+                && label
+                    .get(..part.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(part))
+        })
+        .map(str::len)
 }
 
 /// Builds the terminal palette from the UI theme.
@@ -311,6 +358,7 @@ impl TerminalPane {
             index_task: None,
             history_task: None,
             search_above: true,
+            completions_above: true,
             search_anchor: None,
             command: CommandLine::new(ShellKind::Other),
             start_cwd: cwd,
@@ -934,13 +982,18 @@ impl TerminalPane {
         };
         let paths = self.command.paths();
         self.index_task = Some(cx.spawn(async move |this, cx| {
-            let index = cx
+            let (index, commands) = cx
                 .background_executor()
-                .spawn(async move { CommandIndex::new(&metadata, paths.as_ref()) })
+                .spawn(async move {
+                    (
+                        CommandIndex::new(&metadata, paths.as_ref()),
+                        Commands::new(&metadata, paths.as_ref()),
+                    )
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.index_task = None;
-                this.command.set_index(index);
+                this.command.set_index(index, commands);
                 cx.notify();
             })
             .ok();
@@ -1044,6 +1097,9 @@ impl TerminalPane {
         if let Some(bytes) = report {
             self.send_report(bytes);
         }
+        if !focused {
+            self.command.close_menu();
+        }
         cx.notify();
     }
 
@@ -1088,6 +1144,11 @@ impl TerminalPane {
             self.search_key(key, cx);
             return;
         }
+        if self.menu_key(key) || self.ghost_key(key) {
+            self.view.scroll_to_bottom();
+            cx.notify();
+            return;
+        }
         let buffer = self.command.buffer_mut();
         match key {
             EditKey::Enter => {
@@ -1095,8 +1156,12 @@ impl TerminalPane {
                 return;
             }
             EditKey::Newline => self.command.insert("\n"),
-            EditKey::Delete(motion) => buffer.delete(motion),
+            EditKey::Delete(motion) => {
+                buffer.delete(motion);
+                self.suggest(false);
+            }
             EditKey::Move(motion, extend) => buffer.move_to(motion, extend),
+            EditKey::Complete => self.suggest(true),
             EditKey::Up(extend) => self.command.up(extend),
             EditKey::Down(extend) => self.command.down(extend),
             EditKey::Clear | EditKey::Interrupt => {
@@ -1132,6 +1197,67 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// Lets the open completion menu take a key: arrows select, Tab accepts and Escape closes.
+    ///
+    /// # Arguments
+    /// * `key` - The action.
+    ///
+    /// # Returns
+    /// True when the menu used the key; any other key closes it.
+    fn menu_key(&mut self, key: EditKey) -> bool {
+        if !self.command.menu_open() {
+            return false;
+        }
+        match key {
+            EditKey::Up(false) => self
+                .command
+                .select_completion(self.completions_above, MENU_ROWS),
+            EditKey::Down(false) => self
+                .command
+                .select_completion(!self.completions_above, MENU_ROWS),
+            EditKey::Complete => {
+                self.command.accept_completion(None);
+                self.suggest(false);
+            }
+            EditKey::Collapse => self.command.close_menu(),
+            _ => {
+                self.command.close_menu();
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Takes the history ghost text on → or End, or its next word on ⌥→.
+    ///
+    /// # Arguments
+    /// * `key` - The action.
+    ///
+    /// # Returns
+    /// True when ghost text went in.
+    fn ghost_key(&mut self, key: EditKey) -> bool {
+        match key {
+            EditKey::Move(Motion::Right | Motion::LineEnd, false) => {
+                self.command.accept_ghost(false)
+            }
+            EditKey::Move(Motion::WordRight, false) => self.command.accept_ghost(true),
+            _ => false,
+        }
+    }
+
+    /// Recomputes the completion menu for the word at the caret.
+    ///
+    /// # Arguments
+    /// * `explicit` - True for Tab, which opens for any suggestion and takes a lone one at once.
+    fn suggest(&mut self, explicit: bool) {
+        if !self.editor_active() {
+            return;
+        }
+        let home = PathBuf::from(&self.home);
+        let cwd = self.cwd().unwrap_or_else(|| home.clone());
+        self.command.suggest(&cwd, &home, explicit);
+    }
+
     /// Applies a key to the history search: edits the query, moves between matches, accepts or closes.
     ///
     /// # Arguments
@@ -1158,7 +1284,7 @@ impl TerminalPane {
                 self.clear_buffer(cx);
                 return;
             }
-            EditKey::Page(_) | EditKey::Ignore => return,
+            EditKey::Page(_) | EditKey::Complete | EditKey::Ignore => return,
         }
         self.view.scroll_to_bottom();
         cx.notify();
@@ -1330,6 +1456,7 @@ impl TerminalPane {
             _ => self.command.insert(text),
         }
         self.menu = None;
+        self.suggest(false);
         self.view.scroll_to_bottom();
         cx.notify();
     }
@@ -2333,6 +2460,136 @@ impl TerminalPane {
         )
     }
 
+    /// Renders the completion menu at the completed word, above it when there is room.
+    ///
+    /// # Arguments
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The overlay, or `None` while the menu is closed.
+    fn render_completions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor_active() {
+            return None;
+        }
+        let layout = self.layout?;
+        let view = self.command.menu_view(MENU_ROWS)?;
+        let origin = self.view.editor_origin()?;
+        let theme = cx.theme().clone();
+        let metrics = layout.metrics;
+        let (row, column) = self.command.locate(view.start);
+        let item_height = metrics.height + px(spacing::S4);
+        let frame = px(spacing::S4 + 1.0);
+        let estimate = item_height * view.items.len() as f32 + frame * 2.0;
+        let pane = layout.bounds.size;
+        let grid_left = layout.origin().x - layout.bounds.left();
+        let grid_top = layout.origin().y - layout.bounds.top();
+        let word_row = origin.saturating_add(i64::try_from(row).unwrap_or(i64::MAX));
+        let word_top = grid_top + metrics.height * word_row as f32;
+        let gap = px(spacing::S2);
+        let space_above = word_top - gap;
+        let space_below = pane.height - word_top - metrics.height - gap;
+        let above = space_above >= estimate || space_above > space_below;
+        self.completions_above = above;
+        let width = px(MENU_MAX_WIDTH).min(pane.width - grid_left * 2.0);
+        let lead = frame + px(spacing::S8 + MENU_ICON + spacing::S8);
+        let left = (grid_left + metrics.width * column as f32 - lead)
+            .min(pane.width - width - grid_left)
+            .max(px(0.0));
+        let hover = theme.overlay.hover.hsla();
+        let mut rows: Vec<AnyElement> =
+            view.items
+                .iter()
+                .enumerate()
+                .map(|(offset, item)| {
+                    let index = view.first + offset;
+                    let selected = index == view.selected;
+                    let highlight = matched(&item.label, &view.query).map(|length| {
+                        (
+                            0..length,
+                            HighlightStyle {
+                                color: Some(theme.accent.hsla()),
+                                font_weight: Some(FontWeight::BOLD),
+                                ..HighlightStyle::default()
+                            },
+                        )
+                    });
+                    let icon_color = if selected {
+                        theme.accent.hsla()
+                    } else {
+                        theme.text.tertiary.hsla()
+                    };
+                    div()
+                        .id(("completion", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing::S8))
+                        .h(item_height)
+                        .flex_none()
+                        .px(px(spacing::S8))
+                        .rounded(px(radius::CONTROL))
+                        .when(selected, |el| el.bg(theme.overlay.selected.hsla()))
+                        .hover(move |style| style.bg(hover))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.command.accept_completion(Some(index));
+                                this.suggest(false);
+                                this.view.scroll_to_bottom();
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(IconView::new(kind_icon(item.kind), icon_color).size(MENU_ICON))
+                        .child(
+                            div().flex_none().max_w(width * 0.6).truncate().child(
+                                StyledText::new(item.label.clone()).with_highlights(highlight),
+                            ),
+                        )
+                        .children(item.detail.as_ref().map(|detail| {
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_color(theme.text.tertiary.hsla())
+                                .child(detail.replace(['\n', '\t'], " "))
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+        if above {
+            rows.reverse();
+        }
+        let room = if above { space_above } else { space_below };
+        Some(
+            div()
+                .id("completions")
+                .absolute()
+                .left(left)
+                .w(width)
+                .when(above, |el| el.bottom(pane.height - space_above))
+                .when(!above, |el| el.top(word_top + metrics.height + gap))
+                .max_h(room.max(item_height * 2.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .when(above, |el| el.justify_end())
+                .overflow_hidden()
+                .p(px(spacing::S4))
+                .rounded(px(radius::MENU))
+                .bg(theme.surface[1].hsla())
+                .border_1()
+                .border_color(theme.border.normal.hsla())
+                .shadow_lg()
+                .font_family(terminal_font::FAMILY)
+                .text_size(metrics.font_size)
+                .line_height(metrics.height)
+                .text_color(theme.text.primary.hsla())
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     /// Lays out the search query with its selection, composition and caret.
     ///
     /// # Arguments
@@ -2477,6 +2734,7 @@ impl Render for TerminalPane {
         let background = cx.theme().background.hsla();
         let banner = self.render_banner(cx);
         let search = self.render_search(cx);
+        let completions = self.render_completions(cx);
         let menu = self.render_menu(cx);
         div()
             .id("terminal-pane")
@@ -2511,6 +2769,7 @@ impl Render for TerminalPane {
             .bg(background)
             .child(TerminalElement::new(cx.entity()))
             .children(search)
+            .children(completions)
             .children(banner)
             .children(menu)
     }

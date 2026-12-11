@@ -1,5 +1,6 @@
 mod blocks;
 mod command;
+mod completion;
 mod element;
 mod glyphs;
 mod input;

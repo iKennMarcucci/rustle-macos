@@ -148,6 +148,7 @@ fn git() -> Spec {
 fn fake() -> Fake {
     let commands = Commands::from_entries(vec![
         entry("git", Kind::Command, None),
+        entry("gia", Kind::Command, None),
         entry("gitk", Kind::Command, None),
         entry("grep", Kind::Command, None),
         entry("ll", Kind::Alias, Some("ls -la")),
@@ -241,15 +242,16 @@ fn command_names_complete_with_kind_detail_and_spec_description() {
         done.items[0].detail.as_deref(),
         Some("The stupid content tracker")
     );
-    assert_eq!(done.items[1].label, "gitk");
+    assert_eq!(done.items[1].label, "gia");
+    assert_eq!(done.items[2].label, "gitk");
     let alias = &run("l").unwrap().items[0];
     assert_eq!((alias.label.as_str(), alias.kind), ("ll", Kind::Alias));
     assert_eq!(alias.detail.as_deref(), Some("ls -la"));
     assert_eq!(labels("xc"), ["Xcode"]);
-    assert_eq!(labels("ls; gi"), ["git", "gitk"]);
-    assert_eq!(labels("FOO=1 BAR=2 gi"), ["git", "gitk"]);
-    assert_eq!(labels("echo $(gi"), ["git", "gitk"]);
-    assert_eq!(labels("sudo gi"), ["git", "gitk"]);
+    assert_eq!(labels("ls; gi"), ["git", "gia", "gitk"]);
+    assert_eq!(labels("FOO=1 BAR=2 gi"), ["git", "gia", "gitk"]);
+    assert_eq!(labels("echo $(gi"), ["git", "gia", "gitk"]);
+    assert_eq!(labels("sudo gi"), ["git", "gia", "gitk"]);
 }
 
 #[test]
@@ -325,7 +327,7 @@ fn paths_complete_with_folders_hidden_files_home_and_quoting() {
 fn comments_and_heredoc_bodies_have_no_completion() {
     assert!(run("ls # gi").is_none());
     assert!(run("cat <<EOF\ngi").is_none());
-    assert_eq!(labels("echo a#b; gi"), ["git", "gitk"]);
+    assert_eq!(labels("echo a#b; gi"), ["git", "gia", "gitk"]);
 }
 
 #[test]
