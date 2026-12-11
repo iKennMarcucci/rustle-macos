@@ -4,6 +4,7 @@ mod buffer;
 mod editor;
 mod history;
 mod layout;
+pub mod specs;
 
 pub use buffer::{Buffer, Motion, Selection, TAB_CELLS, byte_to_utf16, cells, utf16_to_byte};
 pub use editor::Editor;

@@ -1,11 +1,12 @@
 mod bundle;
 mod deps;
+mod fig;
 mod size;
 mod util;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask <bundle | dmg | size-report [--gate] | check-deps>";
+const USAGE: &str = "usage: cargo xtask <bundle | dmg | size-report [--gate] | check-deps | fig-import <package dir>>";
 
 /// Dispatches the xtask subcommand given on the command line.
 ///
@@ -18,6 +19,10 @@ fn main() -> ExitCode {
         Some("dmg") => bundle::dmg().map(|_| ()),
         Some("size-report") => size::report(args.iter().any(|arg| arg == "--gate")),
         Some("check-deps") => deps::check(),
+        Some("fig-import") => match args.get(1) {
+            Some(package) => fig::import(std::path::Path::new(package)),
+            None => Err(USAGE.to_string()),
+        },
         _ => Err(USAGE.to_string()),
     };
     match result {
