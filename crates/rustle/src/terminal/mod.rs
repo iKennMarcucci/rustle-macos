@@ -4,6 +4,7 @@ mod input;
 mod keys;
 mod metrics;
 mod pane;
+mod wake;
 
 use gpui::{App, Global, KeyBinding, actions};
 use rustle_core::metrics::terminal_font;

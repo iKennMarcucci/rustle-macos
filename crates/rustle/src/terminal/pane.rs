@@ -1,11 +1,7 @@
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
-use futures::channel::mpsc;
 use gpui::{
     AnyElement, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -32,6 +28,7 @@ use rustle_ui::state::{ToHsla, UiExt, UiState};
 use super::element::TerminalElement;
 use super::keys::{modifiers, terminal_key};
 use super::metrics::{FrameStats, PaneLayout};
+use super::wake::{self, Wake};
 use super::{
     ClearBuffer, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, TerminalSettings,
 };
@@ -62,11 +59,6 @@ const REMOVED_ENV: [&str; 11] = [
 ];
 const LOCALE_VARIABLES: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
 const FALLBACK_LOCALE: &str = "en_US.UTF-8";
-
-enum Wake {
-    Output,
-    Exited(i32),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneStatus {
@@ -428,14 +420,11 @@ impl TerminalPane {
             env_remove: REMOVED_ENV.iter().map(|name| name.to_string()).collect(),
             size: pty_size(size),
         };
-        let (sender, mut receiver) = mpsc::unbounded::<Wake>();
-        let pending = Arc::new(AtomicBool::new(false));
+        let (sender, mut receiver) = wake::channel();
         let output_terminal = self.terminal.clone();
         let output_sender = sender.clone();
-        let output_pending = Arc::clone(&pending);
         let closed_terminal = self.terminal.clone();
         let closed_sender = sender.clone();
-        let closed_pending = Arc::clone(&pending);
         let callbacks = PtyCallbacks {
             output: Box::new(move |bytes, writer| {
                 let replies = {
@@ -444,18 +433,13 @@ impl TerminalPane {
                     terminal.take_replies()
                 };
                 writer.write(replies);
-                if !output_pending.swap(true, Ordering::AcqRel) {
-                    output_sender.unbounded_send(Wake::Output).ok();
-                }
+                output_sender.output();
             }),
             closed: Box::new(move || {
                 closed_terminal.lock().finish();
-                closed_pending.store(true, Ordering::Release);
-                closed_sender.unbounded_send(Wake::Output).ok();
+                closed_sender.output();
             }),
-            exited: Box::new(move |code| {
-                sender.unbounded_send(Wake::Exited(code)).ok();
-            }),
+            exited: Box::new(move |code| sender.exited(code)),
         };
         match PtyHandle::spawn(spec, callbacks) {
             Ok(pty) => {
@@ -474,11 +458,7 @@ impl TerminalPane {
                         .timer(MIN_FRAME_INTERVAL - elapsed)
                         .await;
                 }
-                pending.store(false, Ordering::Release);
-                let mut wakes = vec![first];
-                while let Ok(wake) = receiver.try_recv() {
-                    wakes.push(wake);
-                }
+                let wakes = receiver.drain(first);
                 last = Instant::now();
                 if this
                     .update(cx, |this, cx| this.on_wakes(wakes, cx))
