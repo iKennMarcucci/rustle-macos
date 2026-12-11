@@ -5,49 +5,26 @@ use objc2_foundation::NSData;
 use rustle_core::ports::UiSoundPlayer;
 
 pub struct MacClickPlayer {
-    sounds: Vec<Retained<NSSound>>,
+    sound: Retained<NSSound>,
 }
 
 impl MacClickPlayer {
-    /// Loads every synthesized click variant into an in-memory `NSSound`.
+    /// Loads the synthesized click into an in-memory `NSSound`.
     ///
     /// # Arguments
-    /// * `variants` - WAV byte streams, one per variant.
+    /// * `wav` - The WAV byte stream.
     ///
     /// # Returns
-    /// The player; variants AppKit cannot decode are skipped.
-    pub fn new(variants: Vec<Vec<u8>>) -> Self {
-        let sounds = variants
-            .into_iter()
-            .filter_map(|wav| NSSound::initWithData(NSSound::alloc(), &NSData::with_bytes(&wav)))
-            .collect();
-        Self { sounds }
-    }
-
-    /// Returns how many variants were decoded.
-    ///
-    /// # Returns
-    /// The number of playable variants.
-    pub fn len(&self) -> usize {
-        self.sounds.len()
-    }
-
-    /// Tells whether no variant could be decoded.
-    ///
-    /// # Returns
-    /// True when the player is silent.
-    pub fn is_empty(&self) -> bool {
-        self.sounds.is_empty()
+    /// The player, or `None` when AppKit cannot decode the sound.
+    pub fn new(wav: &[u8]) -> Option<Self> {
+        NSSound::initWithData(NSSound::alloc(), &NSData::with_bytes(wav))
+            .map(|sound| Self { sound })
     }
 }
 
 impl UiSoundPlayer for MacClickPlayer {
-    fn play_click(&self, variant: usize) {
-        if self.sounds.is_empty() {
-            return;
-        }
-        let sound = &self.sounds[variant % self.sounds.len()];
-        sound.stop();
-        sound.play();
+    fn play_click(&self) {
+        self.sound.stop();
+        self.sound.play();
     }
 }

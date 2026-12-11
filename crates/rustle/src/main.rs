@@ -11,7 +11,7 @@ use gpui::{
 use gpui_platform::application;
 use rustle_core::i18n::LanguagePreference;
 use rustle_core::ports::{SystemPreferences, UiSoundPlayer};
-use rustle_core::sound::click_variants;
+use rustle_core::sound::click_wav;
 use rustle_core::theme::ThemeMode;
 use rustle_macos::{MacClickPlayer, MacSystemPreferences};
 use rustle_ui::state::{UiConfig, appearance_of};
@@ -48,12 +48,8 @@ fn main_window_options(cx: &App) -> WindowOptions {
 /// # Returns
 /// Defaults that follow the system, with the synthesized click loaded.
 fn ui_config() -> UiConfig {
-    let player = MacClickPlayer::new(click_variants());
-    let player: Option<Box<dyn UiSoundPlayer>> = if player.is_empty() {
-        None
-    } else {
-        Some(Box::new(player))
-    };
+    let player =
+        MacClickPlayer::new(&click_wav()).map(|player| Box::new(player) as Box<dyn UiSoundPlayer>);
     UiConfig {
         theme_mode: ThemeMode::System,
         language_preference: LanguagePreference::System,

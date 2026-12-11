@@ -35,7 +35,7 @@ impl SystemPreferences for MacSystemPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustle_core::sound::click_variants;
+    use rustle_core::sound::click_wav;
 
     use crate::MacClickPlayer;
 
@@ -53,7 +53,7 @@ mod tests {
     }
 
     #[test]
-    fn appkit_decodes_every_click_variant() {
-        assert_eq!(MacClickPlayer::new(click_variants()).len(), 5);
+    fn appkit_decodes_the_click() {
+        assert!(MacClickPlayer::new(&click_wav()).is_some());
     }
 }
