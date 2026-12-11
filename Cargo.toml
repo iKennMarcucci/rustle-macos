@@ -15,6 +15,13 @@ publish = false
 [workspace.dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+objc2 = "0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSLocale", "NSObject", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSSound", "NSWorkspace"] }
+unicode-segmentation = "1.14"
+rustle-core = { path = "crates/rustle-core" }
+rustle-ui = { path = "crates/rustle-ui" }
+rustle-macos = { path = "crates/rustle-macos" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

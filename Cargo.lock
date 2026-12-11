@@ -3870,6 +3870,9 @@ version = "0.0.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "rustle-core",
+ "rustle-macos",
+ "rustle-ui",
 ]
 
 [[package]]
@@ -3891,6 +3894,12 @@ version = "0.0.0"
 [[package]]
 name = "rustle-macos"
 version = "0.0.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rustle-core",
+]
 
 [[package]]
 name = "rustle-pty"
@@ -3919,6 +3928,11 @@ version = "0.0.0"
 [[package]]
 name = "rustle-ui"
 version = "0.0.0"
+dependencies = [
+ "gpui",
+ "rustle-core",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rustle-update"
