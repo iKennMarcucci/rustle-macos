@@ -40,12 +40,24 @@ pub fn bundle() -> XResult<PathBuf> {
     .map_err(io_context("copy binary"))?;
     let plist = fs::read_to_string(root.join("packaging/Info.plist"))
         .map_err(io_context("read Info.plist"))?
-        .replace("__VERSION__", VERSION);
+        .replace("__VERSION__", VERSION)
+        .replace("__BUILD__", build_number(VERSION));
     fs::write(contents.join("Info.plist"), plist).map_err(io_context("write Info.plist"))?;
     fs::write(contents.join("PkgInfo"), "APPL????").map_err(io_context("write PkgInfo"))?;
     sign(&app, &root.join("packaging/Rustle.entitlements"))?;
     println!("bundle: {}", app.display());
     Ok(app)
+}
+
+/// Returns the numeric part of a version, as `CFBundleVersion` requires.
+///
+/// # Arguments
+/// * `version` - A SemVer version such as `0.1.0-rc.1`.
+///
+/// # Returns
+/// The version without its pre-release suffix, such as `0.1.0`.
+fn build_number(version: &str) -> &str {
+    version.split(['-', '+']).next().unwrap_or(version)
 }
 
 /// Signs a bundle ad hoc with the hardened runtime and verifies the signature.
@@ -112,4 +124,16 @@ pub fn dmg() -> XResult<PathBuf> {
         .map_err(io_context("write checksum"))?;
     println!("dmg: {}", dmg.display());
     Ok(dmg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_number;
+
+    #[test]
+    fn bundle_version_drops_the_pre_release_suffix() {
+        assert_eq!(build_number("0.1.0-rc.1"), "0.1.0");
+        assert_eq!(build_number("0.1.0+abc"), "0.1.0");
+        assert_eq!(build_number("1.2.3"), "1.2.3");
+    }
 }
