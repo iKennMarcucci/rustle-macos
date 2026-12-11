@@ -117,6 +117,8 @@ fn read_folder(folder: &Path) -> Vec<FileEntry> {
 mod tests {
     use super::*;
     use rustle_editor::complete::{Kind, Request, complete};
+    use rustle_shell::{PathScanner, ShellMetadata};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_embedded_pack_opens_and_describes_commands() {
@@ -170,6 +172,121 @@ mod tests {
         let completion = complete(&request, &sources).unwrap();
         assert_eq!(completion.items[0].kind, Kind::File);
         assert_eq!(completion.items[0].insert, "main.rs ");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    struct Listed(Vec<String>);
+
+    impl PathScanner for Listed {
+        fn executables(&self, _directory: &Path) -> Vec<String> {
+            self.0.clone()
+        }
+
+        fn is_directory(&self, _path: &Path) -> bool {
+            false
+        }
+    }
+
+    const FRAME: Duration = Duration::from_micros(4_167);
+    const DEBUG_FRAMES: u32 = 6;
+    const RUNS: usize = 9;
+
+    fn frame_budget() -> Duration {
+        if cfg!(debug_assertions) {
+            FRAME * DEBUG_FRAMES
+        } else {
+            FRAME
+        }
+    }
+
+    fn median(mut runs: Vec<Duration>) -> Duration {
+        runs.sort();
+        runs[runs.len() / 2]
+    }
+
+    #[test]
+    fn every_spec_in_the_pack_decodes_within_a_frame() {
+        let fresh = SpecPack::open(PACK, lzfse_decode).unwrap();
+        let names: Vec<String> = fresh.names().map(str::to_string).collect();
+        assert!(names.len() > 500, "{}", names.len());
+        let (slowest, name) = names
+            .iter()
+            .map(|name| {
+                let started = Instant::now();
+                assert!(fresh.get(name).is_some(), "{name} decodes");
+                (started.elapsed(), name)
+            })
+            .max()
+            .unwrap();
+        assert!(slowest <= frame_budget(), "{name} took {slowest:?}");
+    }
+
+    #[test]
+    fn completion_on_large_folders_commands_and_branches_fits_in_a_frame() {
+        let folder = std::env::temp_dir().join(format!("rustle-latency-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for index in 0..3000 {
+            fs::write(folder.join(format!("file-{index:04}.txt")), "").unwrap();
+        }
+        let specs = SPECS.as_ref().unwrap();
+        let mut names: Vec<String> = specs.names().map(str::to_string).collect();
+        names.extend((0..4000).map(|index| format!("tool{index}")));
+        let metadata = ShellMetadata {
+            path: "/bin".to_string(),
+            ..ShellMetadata::default()
+        };
+        let commands = Commands::new(&metadata, &Listed(names));
+        let cache = FileCache::default();
+        let outputs = Outputs::default();
+        let sources = AppSources {
+            commands: &commands,
+            files: &cache,
+            outputs: &outputs,
+            cwd: &folder,
+        };
+        let run = |text: &str| {
+            let request = Request {
+                text,
+                cursor: text.len(),
+                cwd: &folder,
+                home: &folder,
+                comments: true,
+            };
+            complete(&request, &sources).unwrap()
+        };
+        let branches = run("git checkout ")
+            .generators
+            .into_iter()
+            .find(|generator| generator.script.iter().any(|word| word == "branch"))
+            .unwrap()
+            .script;
+        let listed: String = (0..2000)
+            .map(|index| format!("  feature/branch-{index}\n"))
+            .collect();
+        outputs.store(&folder, &branches, Arc::from(listed));
+        let cases = [
+            ("g", Kind::Command),
+            ("t", Kind::Command),
+            ("git ", Kind::Subcommand),
+            ("git checkout ", Kind::Value),
+            ("git checkout fe", Kind::Value),
+            ("docker run --", Kind::Option),
+            ("kubectl ", Kind::Subcommand),
+            ("ls ", Kind::File),
+            ("cat file-1", Kind::File),
+            ("sudo git com", Kind::Subcommand),
+        ];
+        for (text, kind) in cases {
+            assert_eq!(run(text).items[0].kind, kind, "{text}");
+            let runs = (0..RUNS)
+                .map(|_| {
+                    let started = Instant::now();
+                    run(text);
+                    started.elapsed()
+                })
+                .collect();
+            let typical = median(runs);
+            assert!(typical <= frame_budget(), "{text:?} took {typical:?}");
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

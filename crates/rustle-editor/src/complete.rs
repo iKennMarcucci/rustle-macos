@@ -581,6 +581,16 @@ fn matches(name: &str, query: &str, exact_case: bool) -> Option<bool> {
     (!exact_case && name.to_lowercase().starts_with(&query.to_lowercase())).then_some(false)
 }
 
+type Ranking = (
+    Reverse<bool>,
+    Reverse<bool>,
+    Reverse<u8>,
+    Kind,
+    usize,
+    usize,
+    String,
+);
+
 /// Filters, orders and trims the candidates, then builds their inserts.
 ///
 /// # Arguments
@@ -591,35 +601,29 @@ fn matches(name: &str, query: &str, exact_case: bool) -> Option<bool> {
 /// # Returns
 /// At most [`MAX_ITEMS`] items, best first, without duplicate inserts.
 fn rank(candidates: Vec<Candidate>, query: &str, style: Option<Quote>) -> Vec<Item> {
-    let mut scored: Vec<(bool, bool, Candidate, String)> = candidates
+    let typed = !query.is_empty();
+    let mut scored: Vec<(Ranking, Candidate, String)> = candidates
         .into_iter()
         .filter_map(|candidate| {
             let (name, same_case) = candidate.names.iter().find_map(|name| {
                 matches(name, query, candidate.exact_case).map(|case| (name.clone(), case))
             })?;
-            Some((name == query, same_case, candidate, name))
+            let ranking = (
+                Reverse(name == query),
+                Reverse(same_case),
+                Reverse(candidate.priority),
+                candidate.kind,
+                candidate.order,
+                if typed { name.len() } else { 0 },
+                name.to_lowercase(),
+            );
+            Some((ranking, candidate, name))
         })
         .collect();
-    scored.sort_by(|left, right| {
-        let typed = !query.is_empty();
-        let key = |entry: &(bool, bool, Candidate, String)| {
-            (
-                Reverse(entry.0),
-                Reverse(entry.1),
-                Reverse(entry.2.priority),
-                entry.2.kind,
-                entry.2.order,
-                if typed { entry.3.len() } else { 0 },
-            )
-        };
-        key(left)
-            .cmp(&key(right))
-            .then_with(|| left.3.to_lowercase().cmp(&right.3.to_lowercase()))
-            .then_with(|| left.3.cmp(&right.3))
-    });
+    scored.sort_unstable_by(|left, right| left.0.cmp(&right.0).then_with(|| left.2.cmp(&right.2)));
     let mut seen = HashSet::new();
     let mut items = Vec::new();
-    for (_, _, candidate, name) in scored {
+    for (_, candidate, name) in scored {
         let (insert, caret) = match &candidate.insert {
             Some(value) => match value.find(CURSOR_MARK) {
                 Some(at) => (value.replacen(CURSOR_MARK, "", 1), Some(at)),
