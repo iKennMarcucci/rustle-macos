@@ -3956,6 +3956,10 @@ version = "0.0.0"
 [[package]]
 name = "rustle-editor"
 version = "0.0.0"
+dependencies = [
+ "unicode-segmentation",
+ "unicode-width",
+]
 
 [[package]]
 name = "rustle-jobs"
