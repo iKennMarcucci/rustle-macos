@@ -32,6 +32,17 @@ impl TerminalInputHandler {
     fn marked(&self, cx: &App) -> Option<String> {
         self.pane.read(cx).ime().map(|ime| ime.text.clone())
     }
+
+    /// Tells whether the command editor receives the input.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// True while the editor is shown.
+    fn editing(&self, cx: &App) -> bool {
+        self.pane.read(cx).editor_active()
+    }
 }
 
 /// Slices a string by a UTF-16 range.
@@ -56,6 +67,9 @@ impl InputHandler for TerminalInputHandler {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<UTF16Selection> {
+        if self.editing(cx) {
+            return Some(self.pane.read(cx).editor_selection());
+        }
         let range = self
             .pane
             .read(cx)
@@ -68,6 +82,9 @@ impl InputHandler for TerminalInputHandler {
     }
 
     fn marked_text_range(&mut self, _window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        if self.editing(cx) {
+            return self.pane.read(cx).editor_marked();
+        }
         self.marked(cx).map(|text| 0..text.encode_utf16().count())
     }
 
@@ -78,6 +95,11 @@ impl InputHandler for TerminalInputHandler {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<String> {
+        if self.editing(cx) {
+            let (text, range) = self.pane.read(cx).editor_text(range_utf16);
+            *adjusted_range = Some(range);
+            return Some(text);
+        }
         let text = self.marked(cx).unwrap_or_default();
         let length = text.encode_utf16().count();
         let range = range_utf16.start.min(length)..range_utf16.end.min(length);
@@ -87,37 +109,59 @@ impl InputHandler for TerminalInputHandler {
 
     fn replace_text_in_range(
         &mut self,
-        _replacement_range: Option<Range<usize>>,
+        replacement_range: Option<Range<usize>>,
         text: &str,
         _window: &mut Window,
         cx: &mut App,
     ) {
-        self.pane.update(cx, |pane, cx| pane.commit_text(text, cx));
+        let editing = self.editing(cx);
+        self.pane.update(cx, |pane, cx| {
+            if editing {
+                pane.editor_replace(replacement_range, text, cx);
+            } else {
+                pane.commit_text(text, cx);
+            }
+        });
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range_utf16: Option<Range<usize>>,
+        range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
         _window: &mut Window,
         cx: &mut App,
     ) {
+        let editing = self.editing(cx);
         self.pane.update(cx, |pane, cx| {
-            pane.set_marked_text(new_text, new_selected_range, cx)
+            if editing {
+                pane.editor_mark(range_utf16, new_text, new_selected_range, cx);
+            } else {
+                pane.set_marked_text(new_text, new_selected_range, cx);
+            }
         });
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut App) {
-        self.pane.update(cx, |pane, cx| pane.unmark_text(cx));
+        let editing = self.editing(cx);
+        self.pane.update(cx, |pane, cx| {
+            if editing {
+                pane.editor_unmark(cx);
+            } else {
+                pane.unmark_text(cx);
+            }
+        });
     }
 
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
+        if self.editing(cx) {
+            return self.pane.read(cx).editor_bounds(&range_utf16);
+        }
         let offset = self.anchor.size.width * range_utf16.start as f32;
         Some(Bounds::new(
             point(self.anchor.left() + offset, self.anchor.top()),
@@ -127,11 +171,16 @@ impl InputHandler for TerminalInputHandler {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<usize> {
-        None
+        let pane = self.pane.read(cx);
+        if pane.editor_active() {
+            pane.editor_index_at(point)
+        } else {
+            None
+        }
     }
 
     fn apple_press_and_hold_enabled(&mut self) -> bool {

@@ -36,10 +36,11 @@ if [ -n "$__rustle_nonce" ]; then
   }
 
   __rustle_metadata() {
-    local us=$'\037' rs=$'\036' aliases functions fingerprint record name line value
+    local us=$'\037' rs=$'\036' aliases functions options= fingerprint record name line value
     aliases=$(builtin alias -p)
     functions=$(builtin compgen -A function)
-    fingerprint="$aliases$us$functions$us$PATH"
+    builtin shopt -q autocd 2>/dev/null && options="o${us}autocd$rs"
+    fingerprint="$aliases$us$functions$us$options$us$PATH$us${HISTFILE-}"
     [ "$fingerprint" = "$__rustle_fingerprint" ] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -59,7 +60,8 @@ if [ -n "$__rustle_nonce" ]; then
         *) record="${record}f$us$name$rs" ;;
       esac
     done <<< "$functions"
-    record="$record${__rustle_static}p$us$PATH$rs"
+    record="$record${__rustle_static}${options}p$us$PATH$rs"
+    [ -n "${HISTFILE-}" ] && record="${record}h$us$HISTFILE$rs"
     __rustle_mark M "$record"
   }
 
@@ -180,6 +182,24 @@ __rustle_ready" ;;
     command clear "$@"
   }
 
+  __rustle_keys() {
+    local map
+    for map in emacs vi-insert; do
+      builtin bind -m "$map" '"\e[5998~": kill-whole-line'
+      builtin bind -m "$map" '"\e[5997~": quoted-insert'
+    done
+    builtin bind -m vi-command '"\e[5998~": "i\e[5998~"'
+  }
+
+  __rustle_run() {
+    local __rustle_text=
+    IFS= builtin read -r -d '' __rustle_text < "$1"
+    command rm -f -- "$1"
+    builtin history -s -- "$__rustle_text"
+    builtin set --
+    builtin eval "$__rustle_text"
+  }
+
   __rustle_install() {
     local us=$'\037' rs=$'\036' name REPLY
     while IFS= read -r name; do
@@ -197,6 +217,7 @@ __rustle_ready" ;;
     __rustle_trap_body "$__rustle_user_exit"
     __rustle_user_exit=$REPLY
     __rustle_wrap_prompt_command
+    __rustle_keys
     __rustle_mark R "bash $BASH_VERSION"
   }
 fi

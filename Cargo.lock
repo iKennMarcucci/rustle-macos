@@ -3937,11 +3937,13 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "rustle-core",
+ "rustle-editor",
  "rustle-macos",
  "rustle-pty",
  "rustle-shell",
  "rustle-term",
  "rustle-ui",
+ "unicode-segmentation",
  "unicode-width",
 ]
 
@@ -3956,6 +3958,10 @@ version = "0.0.0"
 [[package]]
 name = "rustle-editor"
 version = "0.0.0"
+dependencies = [
+ "unicode-segmentation",
+ "unicode-width",
+]
 
 [[package]]
 name = "rustle-jobs"

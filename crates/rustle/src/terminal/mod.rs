@@ -1,10 +1,12 @@
 mod blocks;
+mod command;
 mod element;
 mod glyphs;
 mod input;
 mod keys;
 mod metrics;
 mod pane;
+mod paths;
 mod shell;
 mod wake;
 
@@ -101,6 +103,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-c", text_input::Copy, context),
         KeyBinding::new("cmd-v", text_input::Paste, context),
         KeyBinding::new("cmd-a", text_input::SelectAll, context),
+        KeyBinding::new("cmd-x", text_input::Cut, context),
+        KeyBinding::new("cmd-z", text_input::Undo, context),
+        KeyBinding::new("cmd-shift-z", text_input::Redo, context),
         KeyBinding::new("cmd-k", ClearBuffer, context),
         KeyBinding::new("shift-pageup", ScrollPageUp, context),
         KeyBinding::new("shift-pagedown", ScrollPageDown, context),

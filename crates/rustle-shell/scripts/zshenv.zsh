@@ -28,9 +28,10 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
   }
 
   __rustle_metadata() {
+    local comments=$options[interactivecomments] autocd=$options[autocd]
     emulate -L zsh
     local us=$'\x1f' rs=$'\x1e' fingerprint record name
-    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} $PATH"
+    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} ${(j: :)${(@k)saliases}} $comments$autocd $PATH $HISTFILE"
     [[ $fingerprint == "$__rustle_fingerprint" ]] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -38,7 +39,11 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     for name in ${(k)functions}; do [[ $name == __rustle_* ]] || record+="f$us$name$rs"; done
     for name in ${(k)builtins}; do record+="b$us$name$rs"; done
     for name in $reswords; do record+="r$us$name$rs"; done
+    for name in ${(k)saliases}; do record+="s$us$name$rs"; done
+    [[ $comments == on ]] && record+="o${us}comments$rs"
+    [[ $autocd == on ]] && record+="o${us}autocd$rs"
     record+="p$us$PATH$rs"
+    [[ -n $HISTFILE ]] && record+="h$us$HISTFILE$rs"
     __rustle_mark M "$record"
   }
 
@@ -74,6 +79,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     __rustle_started=1
     __rustle_hooks
     __rustle_widget_hooks
+    __rustle_keys
     (( ${+functions[clear]} || ${+aliases[clear]} )) || functions[clear]='__rustle_clear "$@"'
     __rustle_mark R "zsh $ZSH_VERSION"
     __rustle_report
@@ -89,11 +95,28 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     __rustle_report
     __rustle_hooks
     __rustle_widget_hooks
+    __rustle_keys
   }
 
   __rustle_preexec() {
     __rustle_running=1
     __rustle_mark C "${1:-$3}"
+  }
+
+  __rustle_submit() {
+    emulate -L zsh
+    local text
+    zle .bracketed-paste text
+    BUFFER=$text
+    zle .accept-line
+  }
+
+  __rustle_keys() {
+    emulate -L zsh
+    local map
+    for map in emacs viins vicmd main; do
+      builtin bindkey -M $map '\e[5999~' __rustle_submit
+    done
   }
 
   __rustle_line_init() {
@@ -110,6 +133,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
   builtin autoload -Uz add-zsh-hook
   add-zsh-hook precmd __rustle_start
   builtin zmodload -i zsh/sched && sched +0 __rustle_start
+  zle -N __rustle_submit
   __rustle_widget_hooks
 fi
 
