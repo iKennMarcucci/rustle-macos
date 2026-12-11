@@ -122,6 +122,7 @@ fn fill(store: &mut SqliteStore, seed: u8, blocks: usize) {
                 key: PaneKey(1),
                 cwd: format!("/tmp/{MARKER}"),
                 shell: "zsh".to_string(),
+                suggestions: true,
             }),
         )
         .unwrap();
@@ -513,6 +514,7 @@ fn a_continued_session_records_into_the_same_row_and_deletes_without_residue() {
             key: right,
             cwd: "/tmp".to_string(),
             shell: "zsh".to_string(),
+            suggestions: true,
         }],
     };
     for change in tracker.changes(snapshot) {

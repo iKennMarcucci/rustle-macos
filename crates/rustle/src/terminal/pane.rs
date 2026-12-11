@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use rustle_term::{
     Palette, Phase, ScrollTarget, SelectionKind, SharedTerminal, Side, Terminal, TerminalEvent,
     ViewportPoint, encode_alternate_scroll, encode_mouse,
 };
-use rustle_ui::button::{Button, ButtonSize, ButtonVariant};
+use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::icon::{Icon, IconView};
 use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
@@ -38,6 +39,7 @@ use rustle_ui::state::{ToHsla, UiExt, UiState};
 use super::blocks::{self, BlockLink, BlockView, Composition, Interaction, Labels, git_branch};
 use super::command::{CommandLine, SearchView, clean};
 use super::element::TerminalElement;
+use super::generators;
 use super::keys::{EditKey, editor_key, modifiers, terminal_key};
 use super::metrics::{FrameStats, PaneLayout};
 use super::shell::{install_integration, nonce, read_history, state_root, write_run_file};
@@ -79,6 +81,7 @@ const CARET_WIDTH: f32 = 1.5;
 const MENU_ROWS: usize = 8;
 const MENU_MAX_WIDTH: f32 = 560.0;
 const MENU_ICON: f32 = 14.0;
+const TOGGLE_SIZE: f32 = 24.0;
 const FALLBACK_LOCALE: &str = "en_US.UTF-8";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,7 @@ pub enum PaneStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneEvent {
     TitleChanged,
+    SuggestionsChanged,
     StatusChanged,
     Focused,
     BlocksFinished,
@@ -150,6 +154,7 @@ pub struct TerminalPane {
     grace_timer: Option<Task<()>>,
     index_task: Option<Task<()>>,
     history_task: Option<Task<()>>,
+    generator_tasks: HashMap<Vec<String>, Task<()>>,
     search_above: bool,
     completions_above: bool,
     search_anchor: Option<Point<Pixels>>,
@@ -357,6 +362,7 @@ impl TerminalPane {
             grace_timer: None,
             index_task: None,
             history_task: None,
+            generator_tasks: HashMap::new(),
             search_above: true,
             completions_above: true,
             search_anchor: None,
@@ -402,6 +408,29 @@ impl TerminalPane {
         self.recording = recording;
         self.finished.clear();
         self.recorded_through = last_block_id(&self.terminal.lock());
+    }
+
+    /// Tells whether the pane suggests while typing.
+    ///
+    /// # Returns
+    /// True when the menu, ghost text and generators are on.
+    pub fn suggestions(&self) -> bool {
+        self.command.suggestions()
+    }
+
+    /// Turns the menu, ghost text and generators on or off for this pane.
+    ///
+    /// # Arguments
+    /// * `enabled` - True to suggest.
+    /// * `cx` - The pane's context.
+    pub fn set_suggestions(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.command.suggestions() == enabled {
+            return;
+        }
+        self.command.set_suggestions(enabled);
+        self.generator_tasks.clear();
+        cx.emit(PaneEvent::SuggestionsChanged);
+        cx.notify();
     }
 
     /// Shows a stored session's blocks above the new shell and offers its commands in the editor history.
@@ -1144,7 +1173,7 @@ impl TerminalPane {
             self.search_key(key, cx);
             return;
         }
-        if self.menu_key(key) || self.ghost_key(key) {
+        if self.menu_key(key, cx) || self.ghost_key(key) {
             self.view.scroll_to_bottom();
             cx.notify();
             return;
@@ -1158,10 +1187,10 @@ impl TerminalPane {
             EditKey::Newline => self.command.insert("\n"),
             EditKey::Delete(motion) => {
                 buffer.delete(motion);
-                self.suggest(false);
+                self.suggest(false, cx);
             }
             EditKey::Move(motion, extend) => buffer.move_to(motion, extend),
-            EditKey::Complete => self.suggest(true),
+            EditKey::Complete => self.suggest(true, cx),
             EditKey::Up(extend) => self.command.up(extend),
             EditKey::Down(extend) => self.command.down(extend),
             EditKey::Clear | EditKey::Interrupt => {
@@ -1201,10 +1230,11 @@ impl TerminalPane {
     ///
     /// # Arguments
     /// * `key` - The action.
+    /// * `cx` - The pane's context.
     ///
     /// # Returns
     /// True when the menu used the key; any other key closes it.
-    fn menu_key(&mut self, key: EditKey) -> bool {
+    fn menu_key(&mut self, key: EditKey, cx: &mut Context<Self>) -> bool {
         if !self.command.menu_open() {
             return false;
         }
@@ -1217,7 +1247,7 @@ impl TerminalPane {
                 .select_completion(!self.completions_above, MENU_ROWS),
             EditKey::Complete => {
                 self.command.accept_completion(None);
-                self.suggest(false);
+                self.suggest(false, cx);
             }
             EditKey::Collapse => self.command.close_menu(),
             _ => {
@@ -1245,17 +1275,61 @@ impl TerminalPane {
         }
     }
 
-    /// Recomputes the completion menu for the word at the caret.
+    /// Recomputes the completion menu for the word at the caret and starts the generators it is missing.
     ///
     /// # Arguments
     /// * `explicit` - True for Tab, which opens for any suggestion and takes a lone one at once.
-    fn suggest(&mut self, explicit: bool) {
+    /// * `cx` - The pane's context.
+    fn suggest(&mut self, explicit: bool, cx: &mut Context<Self>) {
         if !self.editor_active() {
             return;
         }
         let home = PathBuf::from(&self.home);
         let cwd = self.cwd().unwrap_or_else(|| home.clone());
-        self.command.suggest(&cwd, &home, explicit);
+        let scripts = self.command.suggest(&cwd, &home, explicit);
+        for script in scripts {
+            self.run_generator(script, cwd.clone(), cx);
+        }
+    }
+
+    /// Runs a generator off the main thread and refreshes the suggestions when its output changes them.
+    ///
+    /// # Arguments
+    /// * `script` - The generator's command line.
+    /// * `cwd` - The folder to run it in.
+    /// * `cx` - The pane's context.
+    fn run_generator(&mut self, script: Vec<String>, cwd: PathBuf, cx: &mut Context<Self>) {
+        if self.generator_tasks.contains_key(&script) {
+            return;
+        }
+        let buffer = self.command.buffer();
+        let (text, cursor) = (buffer.text().to_string(), buffer.cursor());
+        let home = PathBuf::from(&self.home);
+        let path = self
+            .command
+            .metadata()
+            .map(|metadata| metadata.path.clone());
+        let key = script.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let (script, cwd, output) = cx
+                .background_executor()
+                .spawn(async move {
+                    let output = generators::run(&script, &cwd, &home, path.as_deref());
+                    (script, cwd, output)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.generator_tasks.remove(&script);
+                let changed = this.command.store_output(&cwd, &script, output);
+                let same_folder = this.cwd().is_none_or(|current| current == cwd);
+                if changed && same_folder && this.command.wants_refresh(&text, cursor) {
+                    this.suggest(false, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.generator_tasks.insert(key, task);
     }
 
     /// Applies a key to the history search: edits the query, moves between matches, accepts or closes.
@@ -1456,7 +1530,7 @@ impl TerminalPane {
             _ => self.command.insert(text),
         }
         self.menu = None;
-        self.suggest(false);
+        self.suggest(false, cx);
         self.view.scroll_to_bottom();
         cx.notify();
     }
@@ -2238,6 +2312,52 @@ impl TerminalPane {
         }
     }
 
+    /// Renders the suggestions switch at the right end of the row above the command editor.
+    ///
+    /// # Arguments
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The switch, or `None` while the editor is hidden.
+    fn render_suggestions_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor_active() || self.command.searching() {
+            return None;
+        }
+        let layout = self.layout?;
+        let origin = self.view.editor_origin()?;
+        let metrics = layout.metrics;
+        let grid_left = layout.origin().x - layout.bounds.left();
+        let grid_top = layout.origin().y - layout.bounds.top();
+        let chip_top = grid_top + metrics.height * (origin - 1) as f32;
+        let side = px(TOGGLE_SIZE);
+        if chip_top < px(0.0) {
+            return None;
+        }
+        let enabled = self.command.suggestions();
+        let label = cx.tr(if enabled {
+            Text::SuggestionsOn
+        } else {
+            Text::SuggestionsOff
+        });
+        let pane = cx.entity().downgrade();
+        Some(
+            div()
+                .absolute()
+                .right(grid_left)
+                .top(chip_top + (metrics.height - side) / 2.0)
+                .child(
+                    IconButton::new("suggestions-toggle", Icon::Suggest, label.to_string())
+                        .size(ButtonSize::Small)
+                        .selected(enabled)
+                        .on_click(move |_, _, cx| {
+                            pane.update(cx, |pane, cx| pane.set_suggestions(!enabled, cx))
+                                .ok();
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Renders the banner shown after the shell exits or fails to start.
     ///
     /// # Arguments
@@ -2534,7 +2654,7 @@ impl TerminalPane {
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.command.accept_completion(Some(index));
-                                this.suggest(false);
+                                this.suggest(false, cx);
                                 this.view.scroll_to_bottom();
                                 cx.stop_propagation();
                                 cx.notify();
@@ -2735,6 +2855,7 @@ impl Render for TerminalPane {
         let banner = self.render_banner(cx);
         let search = self.render_search(cx);
         let completions = self.render_completions(cx);
+        let toggle = self.render_suggestions_toggle(cx);
         let menu = self.render_menu(cx);
         div()
             .id("terminal-pane")
@@ -2770,6 +2891,7 @@ impl Render for TerminalPane {
             .child(TerminalElement::new(cx.entity()))
             .children(search)
             .children(completions)
+            .children(toggle)
             .children(banner)
             .children(menu)
     }

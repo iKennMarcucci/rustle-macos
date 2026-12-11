@@ -14,6 +14,7 @@ use rustle_term::{CursorShape, CursorSnapshot, Row, SelectionSpan, TextRun, Unde
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::completion::{AppSources, FileCache};
+use super::generators::Outputs;
 use super::paths::PathCache;
 
 const READY_GRACE: Duration = Duration::from_millis(150);
@@ -141,7 +142,10 @@ pub struct CommandLine {
     index: Option<CommandIndex>,
     commands: Commands,
     files: FileCache,
+    outputs: Outputs,
     menu: Option<Menu>,
+    dismissed: bool,
+    enabled: bool,
     generation: u64,
     paths: Arc<PathCache>,
     analysis: Option<(String, Dialect, Analysis)>,
@@ -172,7 +176,10 @@ impl CommandLine {
             index: None,
             commands: Commands::default(),
             files: FileCache::default(),
+            outputs: Outputs::default(),
             menu: None,
+            dismissed: false,
+            enabled: true,
             generation: 0,
             paths: Arc::new(PathCache::default()),
             analysis: None,
@@ -439,17 +446,27 @@ impl CommandLine {
     /// * `cwd` - The shell's folder.
     /// * `home` - The user's home folder.
     /// * `explicit` - True for Tab, which opens for any suggestion and takes a lone one at once.
-    pub fn suggest(&mut self, cwd: &Path, home: &Path, explicit: bool) {
+    ///
+    /// # Returns
+    /// The generators whose output is missing or old in this folder, to run off the main thread.
+    pub fn suggest(&mut self, cwd: &Path, home: &Path, explicit: bool) -> Vec<Vec<String>> {
         self.menu = None;
+        self.dismissed = false;
         let comments = self.dialect().comments;
         let buffer = self.editor.buffer();
-        if self.editor.searching() || buffer.marked().is_some() || !buffer.selection().is_empty() {
-            return;
+        if !self.enabled
+            || self.editor.searching()
+            || buffer.marked().is_some()
+            || !buffer.selection().is_empty()
+        {
+            return Vec::new();
         }
         let (text, cursor) = (buffer.text(), buffer.cursor());
         let sources = AppSources {
             commands: &self.commands,
             files: &self.files,
+            outputs: &self.outputs,
+            cwd,
         };
         let request = Request {
             text,
@@ -459,15 +476,20 @@ impl CommandLine {
             comments,
         };
         let Some(completion) = complete(&request, &sources) else {
-            return;
+            return Vec::new();
         };
+        let mut stale: Vec<Vec<String>> = Vec::new();
+        for generator in &completion.generators {
+            if !stale.contains(&generator.script) && self.outputs.stale(cwd, &generator.script) {
+                stale.push(generator.script.clone());
+            }
+        }
         if completion.items.is_empty() || !(explicit || worth_showing(&completion, text)) {
-            return;
+            return stale;
         }
         if explicit && completion.items.len() == 1 {
             self.apply(&completion, 0);
-            self.suggest(cwd, home, false);
-            return;
+            return self.suggest(cwd, home, false);
         }
         let text = text.to_string();
         self.menu = Some(Menu {
@@ -477,6 +499,54 @@ impl CommandLine {
             text,
             cursor,
         });
+        stale
+    }
+
+    /// Keeps a generator's output for the folder it ran in.
+    ///
+    /// # Arguments
+    /// * `cwd` - The folder.
+    /// * `script` - The generator's command line.
+    /// * `output` - What it printed.
+    ///
+    /// # Returns
+    /// True when the output changed.
+    pub fn store_output(&self, cwd: &Path, script: &[String], output: Arc<str>) -> bool {
+        self.outputs.store(cwd, script, output)
+    }
+
+    /// Tells whether fresh generator output should refresh the suggestions for a text and caret.
+    ///
+    /// # Arguments
+    /// * `text` - The text when the generator started.
+    /// * `cursor` - The caret then.
+    ///
+    /// # Returns
+    /// True while nothing changed and the menu was not dismissed.
+    pub fn wants_refresh(&self, text: &str, cursor: usize) -> bool {
+        let buffer = self.editor.buffer();
+        self.enabled
+            && !self.dismissed
+            && !self.editor.searching()
+            && buffer.text() == text
+            && buffer.cursor() == cursor
+    }
+
+    /// Turns the menu, ghost text and generators on or off for this command line.
+    ///
+    /// # Arguments
+    /// * `enabled` - True to suggest.
+    pub fn set_suggestions(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.menu = None;
+    }
+
+    /// Tells whether suggestions are on.
+    ///
+    /// # Returns
+    /// True when the menu, ghost text and generators work.
+    pub fn suggestions(&self) -> bool {
+        self.enabled
     }
 
     /// Tells whether the completion menu is showing for the text and caret as they stand.
@@ -490,6 +560,7 @@ impl CommandLine {
     /// Closes the completion menu until the next edit.
     pub fn close_menu(&mut self) {
         self.menu = None;
+        self.dismissed = true;
     }
 
     /// Moves the menu selection one item, wrapping at both ends.
@@ -567,7 +638,8 @@ impl CommandLine {
     /// The dimmed text to draw after the caret, or `None`.
     pub fn ghost(&self) -> Option<&str> {
         let buffer = self.editor.buffer();
-        if self.editor.searching()
+        if !self.enabled
+            || self.editor.searching()
             || buffer.marked().is_some()
             || !buffer.selection().is_empty()
             || buffer.cursor() != buffer.text().len()
@@ -1266,6 +1338,50 @@ mod tests {
         exact.insert("git");
         exact.suggest(&folder, &folder, false);
         assert!(!exact.menu_open(), "an exact lone match adds nothing");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn generator_output_refreshes_the_menu_and_the_toggle_turns_everything_off() {
+        let folder = std::env::temp_dir().join(format!("rustle-gen-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut command = with_commands(&["git"]);
+        command.insert("git checkout ");
+        let scripts = command.suggest(&folder, &folder, false);
+        let branches = scripts
+            .iter()
+            .find(|script| script.iter().any(|word| word == "branch"))
+            .cloned()
+            .expect("git checkout asks for branches");
+        assert!(command.wants_refresh("git checkout ", 13));
+        assert!(!command.wants_refresh("git checkout", 12));
+        assert!(command.store_output(&folder, &branches, Arc::from("* main\n  feature/x\n")));
+        assert!(!command.store_output(&folder, &branches, Arc::from("* main\n  feature/x\n")));
+        let again = command.suggest(&folder, &folder, false);
+        assert!(!again.contains(&branches), "fresh output is not run again");
+        let shown = labels(&command);
+        assert!(shown.contains(&"main".to_string()) && shown.contains(&"feature/x".to_string()));
+        assert!(
+            command
+                .suggest(&std::env::temp_dir(), &folder, false)
+                .contains(&branches),
+            "another folder has its own output"
+        );
+        command.close_menu();
+        assert!(
+            !command.wants_refresh("git checkout ", 13),
+            "a dismissed menu stays closed"
+        );
+        command.set_suggestions(false);
+        assert!(!command.suggestions());
+        assert!(command.suggest(&folder, &folder, true).is_empty());
+        assert!(!command.menu_open());
+        assert!(!command.wants_refresh("git checkout ", 13));
+        command.take();
+        command.insert("git");
+        assert_eq!(command.ghost(), None);
+        command.set_suggestions(true);
+        assert_eq!(command.ghost(), Some(" checkout "));
         fs::remove_dir_all(&folder).unwrap();
     }
 

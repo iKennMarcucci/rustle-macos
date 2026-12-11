@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustle_pty::{
-    PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, process_alive, user_shell,
+    Capture, PtyCallbacks, PtyHandle, PtySize, SpawnSpec, capture, home_dir, login_argv0,
+    process_alive, user_shell,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,4 +199,61 @@ fn login_shell_helpers() {
     assert!(shell.is_absolute() && shell.exists());
     assert_eq!(login_argv0(&PathBuf::from("/bin/zsh")), "-zsh");
     assert!(home_dir().is_absolute());
+}
+
+fn captured(argv: &[&str], timeout: Duration, limit: usize) -> (Option<Vec<u8>>, Duration) {
+    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+    let env = vec![("RUSTLE_CAPTURE".to_string(), "yes".to_string())];
+    let started = Instant::now();
+    let output = capture(&Capture {
+        argv: &argv,
+        cwd: std::path::Path::new("/tmp"),
+        env: &env,
+        timeout,
+        limit,
+    });
+    (output, started.elapsed())
+}
+
+#[test]
+fn captures_output_in_the_folder_with_the_extra_environment() {
+    let (output, _) = captured(
+        &[
+            "/bin/sh",
+            "-c",
+            "pwd -P; echo $RUSTLE_CAPTURE; read x; echo \"[$x]\"",
+        ],
+        Duration::from_secs(5),
+        1024,
+    );
+    assert_eq!(
+        String::from_utf8(output.unwrap()).unwrap(),
+        "/private/tmp\nyes\n[]\n"
+    );
+    let (failed, _) = captured(
+        &["/bin/sh", "-c", "echo partial; exit 3"],
+        Duration::from_secs(5),
+        1024,
+    );
+    assert!(failed.is_none(), "a failed run gives nothing");
+    let (missing, _) = captured(&["/nonexistent/tool"], Duration::from_secs(5), 1024);
+    assert!(missing.is_none());
+}
+
+#[test]
+fn timeouts_kill_the_whole_group_and_long_output_is_cut() {
+    let marker = std::env::temp_dir().join(format!("rustle-capture-{}", std::process::id()));
+    let script = format!("(sleep 1; touch {}) & sleep 5", marker.display());
+    let (output, elapsed) = captured(
+        &["/bin/sh", "-c", &script],
+        Duration::from_millis(300),
+        1024,
+    );
+    assert!(output.is_none());
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!marker.exists(), "the background child was killed too");
+    let (output, elapsed) = captured(&["/usr/bin/yes"], Duration::from_secs(5), 4096);
+    assert_eq!(output.unwrap().len(), 4096);
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }

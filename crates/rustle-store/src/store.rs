@@ -21,7 +21,7 @@ pub const INDEX_FILE: &str = "index.sqlite";
 const SESSIONS_DIR: &str = "sessions";
 const TRASH_DIR: &str = ".trash";
 const PANES_DIR: &str = "panes";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const OPEN: &str = "open";
 const CLOSED: &str = "closed";
 const DELETING: &str = "deleting";
@@ -45,6 +45,7 @@ CREATE TABLE panes (
     key INTEGER NOT NULL,
     cwd TEXT NOT NULL,
     shell TEXT NOT NULL,
+    suggestions INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, key)
 );
 CREATE TABLE commands (
@@ -63,7 +64,11 @@ CREATE TABLE commands (
     length INTEGER NOT NULL
 );
 CREATE INDEX commands_session ON commands(session_id, id);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+";
+const MIGRATE_V2: &str = "
+ALTER TABLE panes ADD COLUMN suggestions INTEGER NOT NULL DEFAULT 1;
+PRAGMA user_version = 2;
 ";
 const SUMMARY_COLUMNS: &str = "s.uid, s.title, s.custom_title, s.created, s.last_active, s.pinned, s.state, s.bytes, (SELECT COUNT(*) FROM commands c WHERE c.session_id = s.id)";
 const LIST_ORDER: &str = "ORDER BY s.pinned DESC, s.last_active DESC, s.id DESC";
@@ -225,6 +230,11 @@ impl SqliteStore {
                     .map_err(db)?;
                 connection
                     .transaction(|| connection.batch(SCHEMA))
+                    .map_err(db)?;
+            }
+            Some(1) => {
+                connection
+                    .transaction(|| connection.batch(MIGRATE_V2))
                     .map_err(db)?;
             }
             Some(SCHEMA_VERSION) => {}
@@ -616,12 +626,13 @@ impl SessionStore for SqliteStore {
             SessionChange::Pane(pane) => {
                 self.connection
                     .execute(
-                        "INSERT OR REPLACE INTO panes (session_id, key, cwd, shell) VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT OR REPLACE INTO panes (session_id, key, cwd, shell, suggestions) VALUES (?1, ?2, ?3, ?4, ?5)",
                         &[
                             id,
                             Value::Int(i64::from(pane.key.0)),
                             Value::Text(&pane.cwd),
                             Value::Text(&pane.shell),
+                            Value::Int(i64::from(pane.suggestions)),
                         ],
                     )
                     .map_err(db)?;
@@ -732,12 +743,13 @@ impl SessionStore for SqliteStore {
         let panes = self
             .connection
             .query(
-                "SELECT key, cwd, shell FROM panes WHERE session_id = ?1 ORDER BY key",
+                "SELECT key, cwd, shell, suggestions FROM panes WHERE session_id = ?1 ORDER BY key",
                 &[Value::Int(id)],
                 |row| PaneRecord {
                     key: PaneKey(u32::try_from(row.int(0)).unwrap_or(0)),
                     cwd: row.text(1),
                     shell: row.text(2),
+                    suggestions: row.int(3) != 0,
                 },
             )
             .map_err(db)?;
@@ -953,5 +965,72 @@ impl SessionStore for SqliteStore {
             sessions: usize::try_from(sessions).unwrap_or(0),
             total_bytes: u64::try_from(bytes).unwrap_or(0) + self.index_bytes(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustle_session::{NewSession, PaneKey, PaneTree};
+
+    fn pane(suggestions: bool) -> SessionChange {
+        SessionChange::Pane(PaneRecord {
+            key: PaneKey(1),
+            cwd: "/tmp".to_string(),
+            shell: "zsh".to_string(),
+            suggestions,
+        })
+    }
+
+    fn stored_flags(store: &SqliteStore, uid: &SessionUid) -> Vec<bool> {
+        store
+            .load(uid)
+            .unwrap()
+            .unwrap()
+            .panes
+            .iter()
+            .map(|pane| pane.suggestions)
+            .collect()
+    }
+
+    #[test]
+    fn version_one_indexes_gain_the_suggestions_column_turned_on() {
+        let root = std::env::temp_dir().join(format!("rustle-schema-{}", std::process::id()));
+        let uid = SessionUid::from_bytes([7; 16]);
+        {
+            let mut store = SqliteStore::open(&root).unwrap();
+            store
+                .create(&NewSession {
+                    uid,
+                    title: "zsh".to_string(),
+                    layout: PaneTree::new().to_layout(),
+                    created_ms: 1,
+                })
+                .unwrap();
+            store.change(&uid, &pane(false)).unwrap();
+        }
+        let index = root.join(INDEX_FILE);
+        Connection::open(&index)
+            .unwrap()
+            .batch("ALTER TABLE panes DROP COLUMN suggestions; PRAGMA user_version = 1;")
+            .unwrap();
+        let mut store = SqliteStore::open(&root).unwrap();
+        assert_eq!(
+            store
+                .connection
+                .query_int("PRAGMA user_version", &[])
+                .unwrap(),
+            Some(SCHEMA_VERSION)
+        );
+        assert_eq!(stored_flags(&store, &uid), [true]);
+        store.change(&uid, &pane(false)).unwrap();
+        assert_eq!(stored_flags(&store, &uid), [false]);
+        drop(store);
+        Connection::open(&index)
+            .unwrap()
+            .batch("PRAGMA user_version = 3;")
+            .unwrap();
+        assert!(SqliteStore::open(&root).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

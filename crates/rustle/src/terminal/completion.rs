@@ -8,6 +8,8 @@ use rustle_editor::complete::{Commands, FileEntry, Sources};
 use rustle_editor::specs::{Spec, SpecPack};
 use rustle_store::lzfse_decode;
 
+use super::generators::Outputs;
+
 const PACK: &[u8] = include_bytes!("../../../../assets/specs/specs.bin");
 const MAX_ENTRIES: usize = 10_000;
 const MAX_FOLDERS: usize = 64;
@@ -60,6 +62,8 @@ impl FileCache {
 pub struct AppSources<'a> {
     pub commands: &'a Commands,
     pub files: &'a FileCache,
+    pub outputs: &'a Outputs,
+    pub cwd: &'a Path,
 }
 
 impl Sources for AppSources<'_> {
@@ -77,6 +81,10 @@ impl Sources for AppSources<'_> {
 
     fn files(&self, folder: &Path) -> Vec<FileEntry> {
         self.files.list(folder).as_ref().clone()
+    }
+
+    fn output(&self, script: &[String]) -> Option<Arc<str>> {
+        self.outputs.get(self.cwd, script)
     }
 }
 
@@ -145,9 +153,12 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &cache.list(&folder)));
         assert!(cache.list(&folder.join("missing")).is_empty());
         let commands = Commands::default();
+        let outputs = Outputs::default();
         let sources = AppSources {
             commands: &commands,
             files: &cache,
+            outputs: &outputs,
+            cwd: &folder,
         };
         let request = Request {
             text: "cat ma",

@@ -33,6 +33,7 @@ pub enum Icon {
     Function,
     Value,
     Keyword,
+    Suggest,
 }
 
 impl Icon {
@@ -72,6 +73,7 @@ impl Icon {
             Icon::Function => include_bytes!("../../../assets/icons/function.svg"),
             Icon::Value => include_bytes!("../../../assets/icons/value.svg"),
             Icon::Keyword => include_bytes!("../../../assets/icons/keyword.svg"),
+            Icon::Suggest => include_bytes!("../../../assets/icons/suggest.svg"),
         }
     }
 }

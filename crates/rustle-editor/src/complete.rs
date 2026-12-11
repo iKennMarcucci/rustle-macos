@@ -1,4 +1,5 @@
 mod commands;
+mod generate;
 mod walk;
 mod words;
 
@@ -9,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use commands::{CommandEntry, Commands};
+pub use generate::{MAKE_TARGETS, SSH_HOSTS};
 pub use words::Quote;
 
 use crate::specs::{Arg, Generator, Opt, Spec, Suggestion};
@@ -105,6 +107,17 @@ pub trait Sources {
     /// # Returns
     /// Its entries, empty when it cannot be read.
     fn files(&self, folder: &Path) -> Vec<FileEntry>;
+
+    /// Returns the latest output of a generator run in the pane's folder.
+    ///
+    /// # Arguments
+    /// * `script` - The generator's command line.
+    ///
+    /// # Returns
+    /// The output, or `None` when it has not run yet.
+    fn output(&self, _script: &[String]) -> Option<Arc<str>> {
+        None
+    }
 }
 
 struct Candidate {
@@ -114,6 +127,7 @@ struct Candidate {
     detail: Option<String>,
     insert: Option<String>,
     priority: u8,
+    order: usize,
     suffix: &'static str,
     exact_case: bool,
 }
@@ -137,6 +151,7 @@ impl Candidate {
             detail,
             insert: None,
             priority: DEFAULT_PRIORITY,
+            order: 0,
             suffix,
             exact_case: false,
         }
@@ -166,7 +181,8 @@ pub fn complete(request: &Request<'_>, sources: &dyn Sources) -> Option<Completi
                 range.start += offset;
                 query = value;
                 if let Some(arg) = option.args.first() {
-                    found = value_candidates(arg, &query, request, sources, &mut generators);
+                    let root = context.node.root();
+                    found = value_candidates(arg, root, &query, request, sources, &mut generators);
                 }
             } else {
                 found = spec_candidates(&context, &query, request, sources, &mut generators);
@@ -265,7 +281,14 @@ fn spec_candidates(
     generators: &mut Vec<Generator>,
 ) -> Vec<Candidate> {
     if let Some(arg) = &context.pending {
-        return value_candidates(arg, query, request, sources, generators);
+        return value_candidates(
+            arg,
+            context.node.root(),
+            query,
+            request,
+            sources,
+            generators,
+        );
     }
     if context.options_allowed && query.starts_with('-') {
         return option_candidates(&context.options);
@@ -295,7 +318,14 @@ fn spec_candidates(
         }
     }
     if let Some(arg) = &context.arg {
-        found.extend(value_candidates(arg, query, request, sources, generators));
+        found.extend(value_candidates(
+            arg,
+            context.node.root(),
+            query,
+            request,
+            sources,
+            generators,
+        ));
     }
     if found.is_empty() && context.options_allowed && query.is_empty() {
         return option_candidates(&context.options);
@@ -362,15 +392,17 @@ fn suggestion_candidate(suggestion: &Suggestion) -> Option<Candidate> {
 ///
 /// # Arguments
 /// * `arg` - The argument.
+/// * `root` - The command's spec, for the generators Rustle provides itself.
 /// * `query` - The typed value.
 /// * `request` - The request, for paths.
-/// * `sources` - Commands and files.
-/// * `generators` - Collects the argument's generators.
+/// * `sources` - Commands, files and generator output.
+/// * `generators` - Collects the argument's runnable generators.
 ///
 /// # Returns
 /// The candidates.
 fn value_candidates(
     arg: &Arg,
+    root: &Spec,
     query: &str,
     request: &Request<'_>,
     sources: &dyn Sources,
@@ -385,12 +417,24 @@ fn value_candidates(
         found.extend(command_candidates(query, request, sources));
     }
     let mut templates = arg.templates;
-    for generator in &arg.generators {
+    let builtin = generate::builtin(root, arg);
+    for generator in arg.generators.iter().chain(&builtin) {
         templates.files |= generator.templates.files;
         templates.folders |= generator.templates.folders;
-        if !generator.script.is_empty() {
-            generators.push(generator.clone());
+        if !generate::runnable(generator) {
+            continue;
         }
+        if let Some(output) = sources.output(&generator.script) {
+            let values =
+                generate::parse(generator, &output, arg.name.as_deref().unwrap_or_default());
+            found.extend(values.into_iter().enumerate().map(|(order, value)| {
+                let mut candidate =
+                    Candidate::new(Kind::Value, vec![value.name], value.description, " ");
+                candidate.order = order + 1;
+                candidate
+            }));
+        }
+        generators.push(generator.clone());
     }
     if templates.files || templates.folders {
         found.extend(path_candidates(query, request, sources, !templates.files));
@@ -564,6 +608,7 @@ fn rank(candidates: Vec<Candidate>, query: &str, style: Option<Quote>) -> Vec<It
                 Reverse(entry.1),
                 Reverse(entry.2.priority),
                 entry.2.kind,
+                entry.2.order,
                 if typed { entry.3.len() } else { 0 },
             )
         };

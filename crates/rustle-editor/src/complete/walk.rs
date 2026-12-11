@@ -32,6 +32,14 @@ pub struct Node {
 }
 
 impl Node {
+    /// Returns the command's spec the walk started from.
+    ///
+    /// # Returns
+    /// The root spec.
+    pub fn root(&self) -> &Spec {
+        &self.root
+    }
+
     /// Starts at a spec's root.
     ///
     /// # Arguments

@@ -13,6 +13,7 @@ struct Fake {
     commands: Commands,
     specs: HashMap<String, Arc<Spec>>,
     files: HashMap<String, Vec<FileEntry>>,
+    outputs: HashMap<Vec<String>, Arc<str>>,
 }
 
 impl Sources for Fake {
@@ -29,6 +30,10 @@ impl Sources for Fake {
             .get(folder.to_str().unwrap())
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn output(&self, script: &[String]) -> Option<Arc<str>> {
+        self.outputs.get(script).cloned()
     }
 }
 
@@ -199,11 +204,15 @@ fn fake() -> Fake {
         commands,
         specs,
         files,
+        outputs: HashMap::new(),
     }
 }
 
 fn run(text: &str) -> Option<Completion> {
-    let sources = fake();
+    run_with(text, &fake())
+}
+
+fn run_with(text: &str, sources: &Fake) -> Option<Completion> {
     let request = Request {
         text,
         cursor: text.len(),
@@ -211,7 +220,7 @@ fn run(text: &str) -> Option<Completion> {
         home: Path::new("/h"),
         comments: true,
     };
-    complete(&request, &sources)
+    complete(&request, sources)
 }
 
 fn labels(text: &str) -> Vec<String> {
@@ -338,4 +347,49 @@ fn escaping_keeps_values_intact_for_the_shell() {
     assert_eq!(escape("a#b=c", None, true), "a#b=c");
     assert_eq!(escape("it's", Some(Quote::Single), true), "\"it's\"");
     assert_eq!(escape("~/a $b", Some(Quote::Double), false), "~/\"a \\$b");
+}
+
+#[test]
+fn generator_output_fills_values_in_output_order_once_it_arrives() {
+    let waiting = run("git checkout ").unwrap();
+    let branch = vec![s("git"), s("branch")];
+    assert_eq!(
+        waiting
+            .generators
+            .iter()
+            .map(|generator| generator.script.clone())
+            .collect::<Vec<_>>(),
+        vec![branch.clone()]
+    );
+    assert_eq!(
+        waiting
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        ["-"]
+    );
+    let mut sources = fake();
+    sources.outputs.insert(
+        branch,
+        Arc::from("zeta\nmain\n  \nalpha\nmain\nfeat/two words\n"),
+    );
+    let ready = run_with("git checkout ", &sources).unwrap();
+    let names: Vec<&str> = ready.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(names, ["-", "zeta", "main", "alpha", "feat/two words"]);
+    assert_eq!(ready.items[1].kind, Kind::Value);
+    assert_eq!(ready.items[4].insert, "feat/two\\ words ");
+    assert_eq!(
+        ready.generators.len(),
+        1,
+        "cached generators are still listed for refresh"
+    );
+    let typed: Vec<String> = run_with("git checkout a", &sources)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(typed, ["alpha"]);
+    assert!(run("git add ").unwrap().generators.is_empty());
 }
