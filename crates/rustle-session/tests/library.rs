@@ -122,6 +122,11 @@ fn delete_history_keeps_open_sessions() {
     open(&mut library, 1, "a");
     open(&mut library, 2, "b");
     open(&mut library, 3, "c");
+    for seed in [2, 3] {
+        library
+            .record(&uid(seed), PaneKey(1), block("ls", "a\r\n"), None, 1)
+            .unwrap();
+    }
     library.set_state(&uid(2), SessionState::Closed, 1).unwrap();
     library.set_state(&uid(3), SessionState::Closed, 1).unwrap();
     let report = library.delete_history().unwrap();
@@ -141,6 +146,12 @@ fn limits_apply_at_startup_and_while_recording() {
     let mut library = library(retention);
     open(&mut library, 1, "old");
     open(&mut library, 2, "new");
+    library
+        .record(&uid(1), PaneKey(1), block("ls", "a\r\n"), None, 1_000)
+        .unwrap();
+    library
+        .record(&uid(2), PaneKey(1), block("ls", "a\r\n"), None, 100_000)
+        .unwrap();
     library
         .set_state(&uid(2), SessionState::Open, 100_000)
         .unwrap();
@@ -227,4 +238,36 @@ fn the_tracker_sends_only_what_changed() {
         tracker.changes(moved),
         vec![SessionChange::Pane(pane(1, "/var"))]
     );
+}
+
+#[test]
+fn closed_sessions_without_commands_leave_no_history() {
+    let mut library = library(Retention::default());
+    open(&mut library, 1, "zsh");
+    open(&mut library, 2, "zsh");
+    open(&mut library, 3, "zsh");
+    open(&mut library, 4, "zsh");
+    library
+        .record(&uid(2), PaneKey(1), block("ls", "a\r\n"), None, 2_000)
+        .unwrap();
+    library.rename(&uid(3), Some("notes")).unwrap();
+    library.pin(&uid(4), true).unwrap();
+    library
+        .set_state(&uid(1), SessionState::Closed, 3_000)
+        .unwrap();
+    library
+        .set_state(&uid(2), SessionState::Closed, 3_000)
+        .unwrap();
+    library
+        .set_state(&uid(3), SessionState::Closed, 3_000)
+        .unwrap();
+    assert!(!library.store().sessions.contains_key(&uid(1)));
+    assert!(library.store().sessions.contains_key(&uid(2)));
+    assert!(library.store().sessions.contains_key(&uid(3)));
+    open(&mut library, 5, "zsh");
+    let report = library.startup(4_000).unwrap();
+    assert_eq!(report.sessions, 1);
+    assert!(!library.store().sessions.contains_key(&uid(5)));
+    assert!(library.store().sessions.contains_key(&uid(4)));
+    assert_eq!(library.list().unwrap().len(), 3);
 }

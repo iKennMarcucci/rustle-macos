@@ -25,6 +25,8 @@ pub enum Icon {
     Play,
     Stop,
     Terminal,
+    Pin,
+    Incognito,
 }
 
 impl Icon {
@@ -56,6 +58,8 @@ impl Icon {
             Icon::Play => include_bytes!("../../../assets/icons/play.svg"),
             Icon::Stop => include_bytes!("../../../assets/icons/stop.svg"),
             Icon::Terminal => include_bytes!("../../../assets/icons/terminal.svg"),
+            Icon::Pin => include_bytes!("../../../assets/icons/pin.svg"),
+            Icon::Incognito => include_bytes!("../../../assets/icons/incognito.svg"),
         }
     }
 }

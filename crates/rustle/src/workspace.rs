@@ -1,3 +1,5 @@
+mod history;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,9 +18,9 @@ use rustle_session::{
 };
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton, PressKeepsFocus};
 use rustle_ui::icon::Icon;
-use rustle_ui::input::TextInput;
+use rustle_ui::input::{InputEvent, TextInput};
 use rustle_ui::layout::{ResizeDrag, ResizeHandle, clamp_panel};
-use rustle_ui::list::{EmptyState, ListRow, Status, StatusDot, TabSpec, TabStrip};
+use rustle_ui::list::{EmptyState, Status, TabSpec, TabStrip};
 use rustle_ui::overlay::{ToastKind, ToastStack, toast_stack};
 use rustle_ui::state::{ToHsla, UiExt, UiState, appearance_of, set_system_appearance};
 
@@ -30,6 +32,9 @@ use crate::actions::{
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
 use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
+
+use history::History;
+pub use history::bind_keys;
 
 const SIDEBAR_DRAG: &str = "sidebar";
 const SPLIT_DRAG_PREFIX: &str = "split:";
@@ -123,9 +128,27 @@ struct Session {
     focused: PaneKey,
     tracker: Option<Tracker>,
     layout_save: Option<Task<()>>,
+    name: Option<String>,
+    pinned: bool,
+    incognito: bool,
 }
 
 impl Session {
+    /// Returns the title the session list shows.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// The session's name, or its focused pane's title.
+    fn display_title(&self, cx: &App) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.focused_pane()
+                .map(|pane| pane.read(cx).title())
+                .unwrap_or_default()
+        })
+    }
+
     /// Describes the session as the store keeps it.
     ///
     /// # Arguments
@@ -234,6 +257,7 @@ pub struct Workspace {
     sidebar_width: Pixels,
     sidebar_animating: bool,
     search: Entity<TextInput>,
+    history: History,
     toasts: Entity<ToastStack>,
     _subscriptions: Vec<Subscription>,
 }
@@ -244,7 +268,6 @@ impl Workspace {
     /// # Arguments
     /// * `window` - The main window.
     /// * `cx` - The view's context.
-    ///
     /// * `opened` - Says whether the session store opened.
     ///
     /// # Returns
@@ -265,6 +288,10 @@ impl Workspace {
                 this.search
                     .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
             }),
+            cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
+                let InputEvent::Changed(text) = event;
+                this.search_changed(text, cx);
+            }),
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -278,6 +305,7 @@ impl Workspace {
             sidebar_width: px(size::SIDEBAR_DEFAULT),
             sidebar_animating: false,
             search,
+            history: History::new(cx.focus_handle()),
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };
@@ -298,6 +326,7 @@ impl Workspace {
     ) {
         cx.spawn(async move |this, cx| {
             if matches!(opened.await, Ok(Ok(()))) {
+                this.update(cx, |this, cx| this.reload_history(cx)).ok();
                 return;
             }
             this.update(cx, |this, cx| {
@@ -329,6 +358,9 @@ impl Workspace {
             focused: key,
             tracker: None,
             layout_save: None,
+            name: None,
+            pinned: false,
+            incognito,
         });
         if let Some(uid) = uid {
             self.start_record(id, uid, cx);
@@ -354,6 +386,7 @@ impl Workspace {
             session.tracker = Some(tracker);
         }
         self.sync_record(id, cx);
+        self.schedule_reload(cx);
     }
 
     /// Stores what changed in a recorded session: title, layout, pane folders.
@@ -419,6 +452,7 @@ impl Workspace {
             });
         }
         self.sync_record(id, cx);
+        self.schedule_reload(cx);
     }
 
     /// Stores a session's layout once its dividers stop moving.
@@ -696,6 +730,7 @@ impl Workspace {
         if let (Some(tracker), Some(recorder)) = (&session.tracker, cx.try_global::<Recorder>()) {
             let uid = tracker.uid();
             recorder.write(move |library| library.set_state(&uid, SessionState::Closed, now_ms()));
+            self.reload_history(cx);
         }
         if self.active == Some(id) {
             self.active = None;
@@ -742,58 +777,6 @@ impl Workspace {
             slot.view
                 .update(cx, |pane, cx| pane.set_resize_frozen(frozen, cx));
         }
-    }
-
-    /// Renders the open sessions as list rows.
-    ///
-    /// # Arguments
-    /// * `cx` - The view's context.
-    ///
-    /// # Returns
-    /// The session list.
-    fn render_sessions(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let close_label = cx.tr(Text::CloseSession);
-        let rows: Vec<AnyElement> = self
-            .sessions
-            .iter()
-            .map(|session| {
-                let status = session.status(cx);
-                let title = session
-                    .focused_pane()
-                    .map(|pane| pane.read(cx).title())
-                    .unwrap_or_default();
-                let id = session.id;
-                ListRow::new(("session", id.0), title)
-                    .icon(Icon::Terminal)
-                    .selected(self.active == Some(id))
-                    .trailing(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(spacing::S6))
-                            .child(StatusDot::new(status))
-                            .child(
-                                IconButton::new(("close-session", id.0), Icon::Close, close_label)
-                                    .size(ButtonSize::Small)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_session(id, window, cx);
-                                    })),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)))
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .id("session-list")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(spacing::S2))
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
     }
 
     /// Opens or closes the sidebar with the slow motion step.
@@ -942,9 +925,32 @@ impl Workspace {
                             .child(cx.tr(self.tab.label())),
                     )
                     .child(
-                        IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing::S2))
+                            .when(self.tab == SidebarTab::Sessions, |el| {
+                                el.child(
+                                    IconButton::new(
+                                        "sidebar-new-menu",
+                                        Icon::ChevronDown,
+                                        cx.tr(Text::NewSessionOptions),
+                                    )
+                                    .size(ButtonSize::Small)
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.open_add_menu(window.mouse_position(), cx)
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
+                                    .size(ButtonSize::Small)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -954,7 +960,9 @@ impl Workspace {
                     .child(self.search.clone()),
             )
             .child(
-                if self.tab == SidebarTab::Sessions && !self.sessions.is_empty() {
+                if self.tab == SidebarTab::Sessions
+                    && (!self.sessions.is_empty() || self.history.has_closed())
+                {
                     self.render_sessions(cx)
                 } else {
                     div()
@@ -1271,6 +1279,7 @@ impl Render for Workspace {
                 )
             })
             .child(self.render_pane(cx))
+            .children(self.render_overlays(cx))
             .child(self.toasts.clone())
     }
 }

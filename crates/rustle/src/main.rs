@@ -71,6 +71,7 @@ fn main() {
         fonts::register(cx).ok();
         terminal::init(cx);
         actions::register(cx);
+        workspace::bind_keys(cx);
         let (recorder, opened) = Recorder::start(state_root());
         cx.set_global(recorder);
         cx.on_app_quit(|cx| {

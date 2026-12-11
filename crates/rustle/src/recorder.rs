@@ -131,6 +131,7 @@ mod tests {
         recorder.write(move |library| {
             library.update(&uid, SessionChange::Title("password=abc".to_string()))
         });
+        recorder.write(move |library| library.rename(&uid, Some("work")));
         recorder.write(move |library| library.set_state(&uid, SessionState::Closed, now_ms()));
         let list = block_on(recorder.query(|library| library.list()))
             .unwrap()

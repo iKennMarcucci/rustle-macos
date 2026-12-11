@@ -73,7 +73,38 @@ impl<S: SessionStore> Library<S> {
     /// Returns the storage failure.
     pub fn startup(&mut self, now_ms: i64) -> Result<DeleteReport, StoreError> {
         self.store.reconcile()?;
-        self.enforce(now_ms)
+        let empty = self.drop_empty()?;
+        let limits = self.enforce(now_ms)?;
+        Ok(DeleteReport {
+            sessions: empty.sessions + limits.sessions,
+            bytes_freed: empty.bytes_freed + limits.bytes_freed,
+        })
+    }
+
+    /// Deletes closed sessions that ran no command and were neither named nor pinned.
+    ///
+    /// # Returns
+    /// What was removed.
+    ///
+    /// # Errors
+    /// Returns the storage failure.
+    fn drop_empty(&mut self) -> Result<DeleteReport, StoreError> {
+        let empty: Vec<SessionUid> = self
+            .store
+            .sessions()?
+            .into_iter()
+            .filter(|session| {
+                session.state == SessionState::Closed
+                    && session.commands == 0
+                    && !session.pinned
+                    && session.custom_title.is_none()
+            })
+            .map(|session| session.uid)
+            .collect();
+        if empty.is_empty() {
+            return Ok(DeleteReport::default());
+        }
+        self.store.delete(&empty)
     }
 
     /// Starts recording a session.
@@ -172,7 +203,11 @@ impl<S: SessionStore> Library<S> {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         self.store.change(uid, &SessionChange::State(state))?;
-        self.store.change(uid, &SessionChange::LastActive(now_ms))
+        self.store.change(uid, &SessionChange::LastActive(now_ms))?;
+        if state == SessionState::Closed {
+            self.drop_empty()?;
+        }
+        Ok(())
     }
 
     /// Gives a session a name of the user's choice, or removes it.
