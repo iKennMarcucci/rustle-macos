@@ -2,7 +2,7 @@
 
 Terminal para macOS escrita 100% en Rust: minimalista, rápida, liviana y totalmente personalizable, con una experiencia de usuario inspirada en Warp.
 
-> **Estado: en desarrollo temprano (fase 0).** Todavía no hay una versión utilizable.
+> **Estado: 0.1.0, primera versión.** Incluye la terminal con bloques de comandos, el editor de comandos, paneles divididos y la pestaña Sessions con historial. Jobs, Control, Alias, intellisense y ajustes llegarán en las siguientes versiones.
 
 ## Qué será Rustle
 
@@ -25,9 +25,46 @@ Terminal para macOS escrita 100% en Rust: minimalista, rápida, liviana y totalm
 
 ## Instalación
 
-Aún no hay versiones publicadas. Cuando existan estarán en [GitHub Releases](https://github.com/iKennMarcucci/rustle-macos/releases).
+Rustle no está notarizado por Apple, así que macOS bloquea la app cuando la descargas con el navegador. La forma recomendada de instalarla es este comando: descarga la última versión de [GitHub Releases](https://github.com/iKennMarcucci/rustle-macos/releases), comprueba su checksum y la copia en `/Applications` (o en `~/Applications` si no tienes permiso de escritura en `/Applications`):
 
-Rustle no está notarizado por Apple. Las instrucciones de instalación se publicarán con la primera pre-release.
+```bash
+curl -fsSL https://raw.githubusercontent.com/iKennMarcucci/rustle-macos/main/packaging/install.sh | bash
+```
+
+Para instalar una versión concreta, incluidas las pre-releases:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iKennMarcucci/rustle-macos/main/packaging/install.sh | RUSTLE_VERSION=v0.1.0-rc.1 bash
+```
+
+Ejecuta el mismo comando para actualizar.
+
+### Instalación manual desde el DMG
+
+1. Descarga `Rustle-<versión>-arm64.dmg` desde [GitHub Releases](https://github.com/iKennMarcucci/rustle-macos/releases), ábrelo y arrastra Rustle a Aplicaciones.
+2. Abre Rustle. macOS mostrará «No se abrió "Rustle"»: pulsa **Listo**.
+3. Ve a **Ajustes del Sistema → Privacidad y seguridad**, baja hasta **Seguridad** y pulsa **Abrir de todos modos** junto a «Se bloqueó Rustle para proteger tu Mac».
+4. Vuelve a pulsar **Abrir de todos modos** e ingresa tu contraseña de administrador. Solo se pide la primera vez.
+
+Si prefieres la terminal, este comando quita el bloqueo:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Rustle.app
+```
+
+## Desinstalar
+
+Desde el menú **Rustle → Restablecer y borrar todos los datos…**, o desde la terminal, borra el historial de sesiones, los ajustes y los registros:
+
+```bash
+/Applications/Rustle.app/Contents/MacOS/rustle --purge-all-data
+```
+
+Después borra la app:
+
+```bash
+rm -rf /Applications/Rustle.app
+```
 
 ## Compilar desde el código fuente
 
