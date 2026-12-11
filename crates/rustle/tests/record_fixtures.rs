@@ -14,6 +14,7 @@ use rustle_term::{GridSize, Palette, Terminal};
 
 const NONCE: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const ROOT: &str = "/private/tmp/rustle-fixture";
+const VENDOR: &str = "/private/tmp/rustle-fixture/vendor";
 const PATH_VALUE: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const COLUMNS: u16 = 100;
 const ROWS: u16 = 30;
@@ -50,6 +51,75 @@ const SCRIPT: &[Step] = &[
     Step::Type("sh -c 'exit 3'"),
     Step::Exit,
 ];
+
+const THEMED_SCRIPT: &[Step] = &[
+    Step::Type("echo hello"),
+    Step::Type("false"),
+    Step::Type("mkdir repo && git -C repo init -q -b main"),
+    Step::Type("cd repo"),
+    Step::Type("echo in-repo"),
+    Step::Type(
+        r"for c in '|' / - '\' '|' / - '\'; do printf '\r%s working' $c; sleep 0.03; done; printf '\r\033[Kdone\n'",
+    ),
+    Step::Type(
+        r"for i in 0 1 2 3 4 5 6 7 8 9 10; do printf '\r[%-10.*s] %3d%%' $i '##########' $((i * 10)); sleep 0.02; done; echo",
+    ),
+    Step::Type(
+        r"for i in 1 2 3; do printf 'task a %d\ntask b %d\n\033[2A' $i $i; sleep 0.02; done; printf '\n\n'",
+    ),
+    Step::Type(""),
+    Step::Type("sh -c 'exit 3'"),
+    Step::Exit,
+];
+
+#[derive(Clone, Copy)]
+enum Profile {
+    Stock,
+    OhMyZsh,
+    Powerlevel10k,
+    Starship,
+}
+
+impl Profile {
+    fn script(self) -> &'static [Step] {
+        match self {
+            Self::Stock => SCRIPT,
+            _ => THEMED_SCRIPT,
+        }
+    }
+
+    fn zshrc(self) -> Option<String> {
+        let vendor = Path::new(VENDOR);
+        let show = |path: PathBuf| {
+            assert!(
+                path.exists(),
+                "missing {}: download it first",
+                path.display()
+            );
+            path.display().to_string()
+        };
+        match self {
+            Self::Stock => None,
+            Self::OhMyZsh => Some(format!(
+                "export ZSH={}\nZSH_THEME=robbyrussell\nzstyle ':omz:update' mode disabled\nplugins=(git)\nsource $ZSH/oh-my-zsh.sh\n",
+                show(vendor.join("ohmyzsh"))
+            )),
+            Self::Powerlevel10k => Some(format!(
+                "if [[ -r \"${{XDG_CACHE_HOME:-$HOME/.cache}}/p10k-instant-prompt-${{(%):-%n}}.zsh\" ]]; then\n  source \"${{XDG_CACHE_HOME:-$HOME/.cache}}/p10k-instant-prompt-${{(%):-%n}}.zsh\"\nfi\nsource {}\nsource {}\ntypeset -g POWERLEVEL9K_TRANSIENT_PROMPT=always\ntypeset -g POWERLEVEL9K_DISABLE_GITSTATUS=true\n",
+                show(vendor.join("powerlevel10k/powerlevel10k.zsh-theme")),
+                show(vendor.join("powerlevel10k/config/p10k-lean.zsh"))
+            )),
+            Self::Starship => Some(format!(
+                "eval \"$({} init zsh)\"\n",
+                show(vendor.join("bin/starship"))
+            )),
+        }
+    }
+
+    fn warms_up(self) -> bool {
+        matches!(self, Self::Powerlevel10k)
+    }
+}
 
 fn palette() -> Palette {
     Palette {
@@ -95,6 +165,29 @@ fn assert_private(bytes: &[u8]) {
     }
 }
 
+fn scrub_private(bytes: &[u8]) -> Vec<u8> {
+    let mut words = private_words();
+    words.sort_by_key(|word| std::cmp::Reverse(word.len()));
+    let mut scrubbed = bytes.to_vec();
+    for word in words {
+        let needle = word.into_bytes();
+        let mut next = Vec::with_capacity(scrubbed.len());
+        let mut index = 0;
+        while index < scrubbed.len() {
+            let end = index + needle.len();
+            if end <= scrubbed.len() && scrubbed[index..end].eq_ignore_ascii_case(&needle) {
+                next.extend_from_slice(b"fixture");
+                index = end;
+            } else {
+                next.push(scrubbed[index]);
+                index += 1;
+            }
+        }
+        scrubbed = next;
+    }
+    scrubbed
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -128,21 +221,44 @@ fn scrub_path(bytes: &[u8]) -> Vec<u8> {
     scrubbed
 }
 
-fn record(program: &str, name: &str) {
+fn record(program: &str, name: &str, profile: Profile) {
     let root = PathBuf::from(ROOT);
-    let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
     let integration = root.join("integration");
+    for dir in [&home, &integration] {
+        let _ = fs::remove_dir_all(dir);
+    }
     fs::create_dir_all(&home).unwrap();
     for file in INTEGRATION_FILES {
         let path = integration.join(file.path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, file.contents).unwrap();
     }
+    if let Some(zshrc) = profile.zshrc() {
+        fs::write(home.join(".zshrc"), zshrc).unwrap();
+    }
+    if profile.warms_up() {
+        session(program, &home, &integration, &[Step::Exit]);
+    }
+    let bytes = scrub_private(&scrub_path(&session(
+        program,
+        &home,
+        &integration,
+        profile.script(),
+    )));
+    assert_private(&bytes);
+    fs::create_dir_all(fixtures_dir()).unwrap();
+    fs::write(fixtures_dir().join(name), &bytes).unwrap();
+    for dir in [&home, &integration] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+fn session(program: &str, home: &Path, integration: &Path, script: &[Step]) -> Vec<u8> {
     let program = PathBuf::from(program);
     let launch = launch(LaunchRequest {
         program: &program,
-        integration_dir: &integration,
+        integration_dir: integration,
         nonce: NONCE,
         inherited_zdotdir: None,
     });
@@ -168,7 +284,7 @@ fn record(program: &str, name: &str) {
         program: program.clone(),
         argv0: Some(launch.argv0.clone()),
         args: launch.args.clone(),
-        cwd: home,
+        cwd: home.to_path_buf(),
         env,
         env_remove,
         size: PtySize {
@@ -225,7 +341,7 @@ fn record(program: &str, name: &str) {
     };
     let mut expected = 1;
     wait("the first prompt", &|| *prompts.lock().unwrap() >= expected);
-    for step in SCRIPT {
+    for step in script {
         match step {
             Step::Type(command) => {
                 pty.write(format!("{command}\r").into_bytes());
@@ -240,21 +356,35 @@ fn record(program: &str, name: &str) {
         }
     }
     std::thread::sleep(Duration::from_millis(100));
-    let bytes = scrub_path(&recording.lock().unwrap());
-    assert_private(&bytes);
-    fs::create_dir_all(fixtures_dir()).unwrap();
-    fs::write(fixtures_dir().join(name), &bytes).unwrap();
-    let _ = fs::remove_dir_all(&root);
+    recording.lock().unwrap().clone()
 }
 
 #[test]
 #[ignore = "records fixtures from the shells installed on this machine"]
 fn record_zsh() {
-    record("/bin/zsh", "zsh-stock.bin");
+    record("/bin/zsh", "zsh-stock.bin", Profile::Stock);
 }
 
 #[test]
 #[ignore = "records fixtures from the shells installed on this machine"]
 fn record_bash() {
-    record("/bin/bash", "bash-3.2-stock.bin");
+    record("/bin/bash", "bash-3.2-stock.bin", Profile::Stock);
+}
+
+#[test]
+#[ignore = "records fixtures with oh-my-zsh from the vendor folder"]
+fn record_oh_my_zsh() {
+    record("/bin/zsh", "zsh-oh-my-zsh.bin", Profile::OhMyZsh);
+}
+
+#[test]
+#[ignore = "records fixtures with powerlevel10k from the vendor folder"]
+fn record_powerlevel10k() {
+    record("/bin/zsh", "zsh-powerlevel10k.bin", Profile::Powerlevel10k);
+}
+
+#[test]
+#[ignore = "records fixtures with starship from the vendor folder"]
+fn record_starship() {
+    record("/bin/zsh", "zsh-starship.bin", Profile::Starship);
 }

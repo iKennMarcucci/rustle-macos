@@ -2,14 +2,25 @@
 
 mod support;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rustle_term::{Block, BlockKind, Phase, Terminal, decode_block, encode_block};
+use rustle_term::{Block, BlockId, BlockKind, Phase, Terminal, decode_block, encode_block};
 use support::terminal;
 
 const NONCE: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const HOME: &str = "/private/tmp/rustle-fixture/home";
+const REPO: &str = "/private/tmp/rustle-fixture/home/repo";
+const STOCK: [&str; 2] = ["zsh-stock.bin", "bash-3.2-stock.bin"];
+const THEMED: [&str; 3] = [
+    "zsh-oh-my-zsh.bin",
+    "zsh-powerlevel10k.bin",
+    "zsh-starship.bin",
+];
+const INIT: &str = "mkdir repo && git -C repo init -q -b main";
+const SPINNER: &str = r"for c in '|' / - '\' '|' / - '\'; do printf '\r%s working' $c; sleep 0.03; done; printf '\r\033[Kdone\n'";
+const BAR: &str = r"for i in 0 1 2 3 4 5 6 7 8 9 10; do printf '\r[%-10.*s] %3d%%' $i '##########' $((i * 10)); sleep 0.02; done; echo";
+const TASKS: &str = r"for i in 1 2 3; do printf 'task a %d\ntask b %d\n\033[2A' $i $i; sleep 0.02; done; printf '\n\n'";
 const STYLED: &str = r"printf '\033[1;31mred\033[0m \033]8;;https://example.com\033\\link\033]8;;\033\\ \303\261 \344\270\255\n'";
 const LONG: &str = "printf 'a%.0s' $(seq 1 500); echo";
 const PROGRESS: &str = r"for i in 1 2 3; do printf '\r%d%%' $((i * 33)); sleep 0.05; done; echo";
@@ -183,6 +194,74 @@ fn stock_zsh_session_becomes_the_expected_blocks() {
     );
 }
 
+fn themed() -> Vec<Summary> {
+    vec![
+        command("echo hello", Some(0), HOME, &["hello"]),
+        command("false", Some(1), HOME, &[]),
+        command(INIT, Some(0), HOME, &[]),
+        command("cd repo", Some(0), HOME, &[]),
+        command("echo in-repo", Some(0), REPO, &["in-repo"]),
+        command(SPINNER, Some(0), REPO, &["done"]),
+        command(BAR, Some(0), REPO, &["[##########] 100%"]),
+        command(TASKS, Some(0), REPO, &["task a 3", "task b 3"]),
+        command("sh -c 'exit 3'", Some(3), REPO, &[]),
+        command("exit", None, REPO, &[]),
+    ]
+}
+
+#[test]
+fn themed_zsh_sessions_become_the_expected_blocks() {
+    for name in THEMED {
+        let (observed, term) = observe(&fixture(name), None);
+        let summaries: Vec<Summary> = observed.iter().map(summarize).collect();
+        assert_eq!(summaries, themed(), "{name}");
+        assert_eq!(term.phase(), Some(Phase::Idle), "{name}");
+        assert!(!term.modes().alt_screen, "{name}");
+        assert_eq!(term.cwd(), REPO, "{name}");
+    }
+}
+
+#[test]
+fn spinners_and_progress_bars_never_shrink_or_stack() {
+    for name in THEMED {
+        let mut term = player(None);
+        let mut started = false;
+        let mut finished = 0;
+        let mut live: Option<(BlockId, usize)> = None;
+        let mut peaks: HashMap<BlockId, usize> = HashMap::new();
+        for byte in fixture(name) {
+            term.feed(&[byte]);
+            started |= term.phase() != Some(Phase::Starting);
+            assert!(
+                !started || term.phase() != Some(Phase::Starting),
+                "{name}: went back to the raw grid"
+            );
+            assert!(term.blocks().len() >= finished, "{name}: a block vanished");
+            finished = term.blocks().len();
+            let extent = term.live_extent();
+            let rows = extent.history + extent.used;
+            live = term.running_block().map(|(info, _)| {
+                if let Some((id, last)) = live
+                    && id == info.id
+                {
+                    assert!(rows >= last, "{name}: {} shrank", info.command);
+                }
+                let peak = peaks.entry(info.id).or_default();
+                *peak = (*peak).max(extent.used);
+                (info.id, rows)
+            });
+        }
+        for block in term.blocks() {
+            let rows: usize = block.lines.iter().map(|line| line.visual_rows(100)).sum();
+            assert!(
+                peaks.get(&block.info.id).copied().unwrap_or(0) <= rows + 1,
+                "{name}: {} stacked rows",
+                block.info.command
+            );
+        }
+    }
+}
+
 #[test]
 fn bash_3_2_session_becomes_the_expected_blocks() {
     check_session(
@@ -216,7 +295,7 @@ fn final_state(term: &Terminal) -> (Vec<Summary>, Vec<String>) {
 
 #[test]
 fn random_read_sizes_replay_identically() {
-    for name in ["zsh-stock.bin", "bash-3.2-stock.bin"] {
+    for name in STOCK.iter().chain(&THEMED) {
         let bytes = fixture(name);
         let mut whole = player(None);
         whole.feed(&bytes);
@@ -239,7 +318,7 @@ fn random_read_sizes_replay_identically() {
 
 #[test]
 fn spilling_does_not_change_any_block() {
-    for name in ["zsh-stock.bin", "bash-3.2-stock.bin"] {
+    for name in STOCK.iter().chain(&THEMED) {
         let bytes = fixture(name);
         let (plain, _) = observe(&bytes, None);
         let (spilled, _) = observe(&bytes, Some((20, 10)));
@@ -251,7 +330,7 @@ fn spilling_does_not_change_any_block() {
 
 #[test]
 fn recorded_blocks_survive_the_codec() {
-    for name in ["zsh-stock.bin", "bash-3.2-stock.bin"] {
+    for name in STOCK.iter().chain(&THEMED) {
         let (observed, _) = observe(&fixture(name), None);
         for block in observed {
             assert_eq!(decode_block(&encode_block(&block)).unwrap(), block);

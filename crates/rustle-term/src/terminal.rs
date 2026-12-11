@@ -11,7 +11,7 @@ use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, StdSyncHandl
 use rustle_core::color::Rgba;
 use rustle_core::shell::ShellMarker;
 
-use crate::blocks::{Block, BlockEngine, BlockInfo, Limits, Phase, UNBOUNDED_HISTORY};
+use crate::blocks::{Block, BlockEngine, BlockId, BlockInfo, Limits, Phase, UNBOUNDED_HISTORY};
 use crate::frozen::{self, FrozenLine};
 use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
@@ -136,6 +136,7 @@ pub struct Terminal {
     palette: Palette,
     dirty: bool,
     links: LinkFinder,
+    live_floor: Option<(BlockId, usize)>,
 }
 
 impl Terminal {
@@ -168,6 +169,7 @@ impl Terminal {
             palette,
             dirty: true,
             links: LinkFinder::default(),
+            live_floor: None,
         }
     }
 
@@ -204,6 +206,34 @@ impl Terminal {
         });
         self.dirty |= self.parser.sync_bytes_count() < bytes.len();
         self.drain_events();
+        self.raise_live_floor();
+    }
+
+    /// Remembers the tallest live region of the running block so it never shrinks while it runs.
+    fn raise_live_floor(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let used = self.used_rows();
+        let floor = self.running_block().map(|(info, _)| match self.live_floor {
+            Some((id, floor)) if id == info.id => (id, floor.max(used)),
+            _ => (info.id, used),
+        });
+        self.live_floor = floor;
+    }
+
+    /// Counts the screen rows down to the cursor or the last written row.
+    ///
+    /// # Returns
+    /// The rows in use.
+    fn used_rows(&self) -> usize {
+        let grid = self.term.grid();
+        let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or(0) + 1;
+        let written = (0..self.term.screen_lines())
+            .rev()
+            .find(|row| !grid[Line(i32::try_from(*row).unwrap_or(i32::MAX))].is_clear())
+            .map_or(0, |row| row + 1);
+        cursor.max(written)
     }
 
     /// Starts recognizing shell integration markers that carry this nonce.
@@ -345,15 +375,17 @@ impl Terminal {
     /// # Returns
     /// History lines, and screen rows down to the cursor or the last written row.
     pub fn live_extent(&self) -> LiveExtent {
-        let grid = self.term.grid();
-        let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or(0) + 1;
-        let written = (0..self.term.screen_lines())
-            .rev()
-            .find(|row| !grid[Line(i32::try_from(*row).unwrap_or(i32::MAX))].is_clear())
-            .map_or(0, |row| row + 1);
+        let floor = match (self.live_floor, self.running_block()) {
+            (Some((id, floor)), Some((info, _)))
+                if id == info.id && !self.term.mode().contains(TermMode::ALT_SCREEN) =>
+            {
+                floor.min(self.term.screen_lines())
+            }
+            _ => 0,
+        };
         LiveExtent {
-            history: grid.history_size(),
-            used: cursor.max(written),
+            history: self.term.grid().history_size(),
+            used: self.used_rows().max(floor),
         }
     }
 

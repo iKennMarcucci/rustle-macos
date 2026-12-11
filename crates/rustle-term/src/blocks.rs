@@ -531,11 +531,21 @@ fn significant(text: &str) -> usize {
 fn echoes(line: &str, command: &str) -> bool {
     let unprompted = line
         .split_once(' ')
-        .filter(|(prompt, _)| {
-            prompt.chars().count() <= 2 && !prompt.chars().any(char::is_alphanumeric)
-        })
+        .filter(|(prompt, _)| bare_prompt(prompt))
         .map_or(line, |(_, rest)| rest);
     command.contains(line) || (!unprompted.trim().is_empty() && command.contains(unprompted))
+}
+
+/// Tells whether text is nothing but a one or two symbol prompt such as `❯`, or nothing at all.
+///
+/// # Arguments
+/// * `text` - The text.
+///
+/// # Returns
+/// True for empty text and short runs of symbols.
+fn bare_prompt(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() <= 2 && !text.chars().any(char::is_alphanumeric)
 }
 
 /// Converts a line count to a grid offset.
@@ -618,20 +628,20 @@ fn take_all<T: EventListener>(term: &mut Term<T>, parser: &mut Parser) -> Vec<Fr
     lines
 }
 
-/// Tells whether history and the rows above the cursor hold nothing visible.
+/// Tells whether history and the rows above the cursor hold nothing but bare prompts.
 ///
 /// # Arguments
 /// * `term` - The terminal.
 ///
 /// # Returns
-/// True when they are blank.
+/// True when they are blank or bare prompts.
 fn blank_above_cursor<T>(term: &Term<T>) -> bool {
     let history = offset(term.grid().history_size());
     let row = term.grid().cursor.point.line.0;
     history + row <= 0
         || frozen::freeze(term, Line(-history), Line(row - 1))
             .iter()
-            .all(FrozenLine::is_empty)
+            .all(|line| bare_prompt(line.text()))
 }
 
 /// Freezes history and the rows above the cursor, then scrolls them away so the cursor row is first.

@@ -102,6 +102,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     if [[ -n $PS1$RPS1 ]]; then
       __rustle_prompt
       zle .reset-prompt
+      zle -R
     fi
     __rustle_mark B ''
   }
