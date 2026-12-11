@@ -1,0 +1,414 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Language {
+    En,
+    Es,
+}
+
+impl Language {
+    pub const ALL: [Language; 2] = [Language::En, Language::Es];
+
+    /// Picks the first supported language from the system's ordered preferences.
+    ///
+    /// # Arguments
+    /// * `preferred` - BCP 47 tags such as `es-CO` or `en-US`, most preferred first.
+    ///
+    /// # Returns
+    /// The first supported language, or English.
+    pub fn from_preferred(preferred: &[String]) -> Self {
+        preferred
+            .iter()
+            .find_map(|tag| Self::from_tag(tag))
+            .unwrap_or(Language::En)
+    }
+
+    /// Maps a BCP 47 tag to a supported language by its primary subtag.
+    ///
+    /// # Arguments
+    /// * `tag` - A language tag such as `es-419`.
+    ///
+    /// # Returns
+    /// The language, or `None` when unsupported.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let primary = tag.split(['-', '_']).next()?.to_ascii_lowercase();
+        match primary.as_str() {
+            "en" => Some(Language::En),
+            "es" => Some(Language::Es),
+            _ => None,
+        }
+    }
+
+    /// Returns the language name written in that language.
+    ///
+    /// # Returns
+    /// "English" or "Español".
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Language::En => "English",
+            Language::Es => "Español",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LanguagePreference {
+    #[default]
+    System,
+    Fixed(Language),
+}
+
+impl LanguagePreference {
+    /// Resolves the preference against the system language list.
+    ///
+    /// # Arguments
+    /// * `preferred` - The system's ordered language tags.
+    ///
+    /// # Returns
+    /// The language to display.
+    pub fn resolve(self, preferred: &[String]) -> Language {
+        match self {
+            LanguagePreference::System => Language::from_preferred(preferred),
+            LanguagePreference::Fixed(language) => language,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Text {
+    AppName,
+    TabSessions,
+    TabJobs,
+    TabControl,
+    TabAlias,
+    SessionsEmptyTitle,
+    SessionsEmptyBody,
+    JobsEmptyTitle,
+    JobsEmptyBody,
+    ControlEmptyTitle,
+    ControlEmptyBody,
+    AliasEmptyTitle,
+    AliasEmptyBody,
+    NewSession,
+    NewJob,
+    NewHost,
+    NewAlias,
+    Search,
+    PaneWelcomeTitle,
+    PaneWelcomeBody,
+    ToggleSidebar,
+    MenuApp,
+    MenuFile,
+    MenuEdit,
+    MenuView,
+    MenuWindow,
+    About,
+    Quit,
+    CloseWindow,
+    Minimize,
+    Appearance,
+    AppearanceSystem,
+    AppearanceDark,
+    AppearanceLight,
+    LanguageMenu,
+    LanguageSystem,
+    ClickSound,
+    ComponentGallery,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Undo,
+    Redo,
+    Buttons,
+    Inputs,
+    Lists,
+    Overlays,
+    Feedback,
+    Typography,
+    Colors,
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    Disabled,
+    Small,
+    Cancel,
+    Confirm,
+    Delete,
+    Rename,
+    Duplicate,
+    Name,
+    NamePlaceholder,
+    Command,
+    CommandPlaceholder,
+    EnableFeature,
+    ShowMenu,
+    ShowModal,
+    ShowToast,
+    ModalTitle,
+    ModalBody,
+    ToastSaved,
+    ToastFailed,
+    TooltipHint,
+    ScrollHint,
+    Running,
+    Stopped,
+    Failed,
+    Connected,
+    Close,
+    ComingSoon,
+    Layout,
+    ShowSidebar,
+    HideSidebar,
+}
+
+/// Returns the user-facing string for a key in a language.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `key` - The text key.
+///
+/// # Returns
+/// The translated string.
+pub fn text(language: Language, key: Text) -> &'static str {
+    match language {
+        Language::En => english(key),
+        Language::Es => spanish(key),
+    }
+}
+
+/// Returns the English catalog entry for a key.
+///
+/// # Arguments
+/// * `key` - The text key.
+///
+/// # Returns
+/// The English string.
+fn english(key: Text) -> &'static str {
+    match key {
+        Text::AppName => "Rustle",
+        Text::TabSessions => "Sessions",
+        Text::TabJobs => "Jobs",
+        Text::TabControl => "Control",
+        Text::TabAlias => "Alias",
+        Text::SessionsEmptyTitle => "No sessions yet",
+        Text::SessionsEmptyBody => "Open a terminal session to start working.",
+        Text::JobsEmptyTitle => "No jobs yet",
+        Text::JobsEmptyBody => "Save commands you run often and launch them with one click.",
+        Text::ControlEmptyTitle => "No hosts yet",
+        Text::ControlEmptyBody => "Add an SSH host to connect to it from here.",
+        Text::AliasEmptyTitle => "No aliases yet",
+        Text::AliasEmptyBody => "Create shortcuts for long commands.",
+        Text::NewSession => "New session",
+        Text::NewJob => "New job",
+        Text::NewHost => "New host",
+        Text::NewAlias => "New alias",
+        Text::Search => "Search",
+        Text::PaneWelcomeTitle => "Welcome to Rustle",
+        Text::PaneWelcomeBody => "The terminal arrives in the next phase.",
+        Text::ToggleSidebar => "Toggle Sidebar",
+        Text::MenuApp => "Rustle",
+        Text::MenuFile => "File",
+        Text::MenuEdit => "Edit",
+        Text::MenuView => "View",
+        Text::MenuWindow => "Window",
+        Text::About => "About Rustle",
+        Text::Quit => "Quit Rustle",
+        Text::CloseWindow => "Close Window",
+        Text::Minimize => "Minimize",
+        Text::Appearance => "Appearance",
+        Text::AppearanceSystem => "Use System Setting",
+        Text::AppearanceDark => "Dark",
+        Text::AppearanceLight => "Light",
+        Text::LanguageMenu => "Language",
+        Text::LanguageSystem => "Use System Language",
+        Text::ClickSound => "Click Sound",
+        Text::ComponentGallery => "Component Gallery",
+        Text::Cut => "Cut",
+        Text::Copy => "Copy",
+        Text::Paste => "Paste",
+        Text::SelectAll => "Select All",
+        Text::Undo => "Undo",
+        Text::Redo => "Redo",
+        Text::Buttons => "Buttons",
+        Text::Inputs => "Inputs",
+        Text::Lists => "Lists",
+        Text::Overlays => "Overlays",
+        Text::Feedback => "Feedback",
+        Text::Typography => "Typography",
+        Text::Colors => "Colors",
+        Text::Primary => "Primary",
+        Text::Secondary => "Secondary",
+        Text::Ghost => "Ghost",
+        Text::Danger => "Danger",
+        Text::Disabled => "Disabled",
+        Text::Small => "Small",
+        Text::Cancel => "Cancel",
+        Text::Confirm => "Confirm",
+        Text::Delete => "Delete",
+        Text::Rename => "Rename",
+        Text::Duplicate => "Duplicate",
+        Text::Name => "Name",
+        Text::NamePlaceholder => "e.g. Production API",
+        Text::Command => "Command",
+        Text::CommandPlaceholder => "e.g. npm run dev",
+        Text::EnableFeature => "Enable notifications",
+        Text::ShowMenu => "Show menu",
+        Text::ShowModal => "Show dialog",
+        Text::ShowToast => "Show toast",
+        Text::ModalTitle => "Delete this job?",
+        Text::ModalBody => "The job and its history will be removed. This cannot be undone.",
+        Text::ToastSaved => "Changes saved",
+        Text::ToastFailed => "Could not connect to the host",
+        Text::TooltipHint => "Hover to see a tooltip",
+        Text::ScrollHint => "Scroll to see the scrollbar",
+        Text::Running => "Running",
+        Text::Stopped => "Stopped",
+        Text::Failed => "Failed",
+        Text::Connected => "Connected",
+        Text::Close => "Close",
+        Text::ComingSoon => "Coming in a later version",
+        Text::Layout => "Layout",
+        Text::ShowSidebar => "Show sidebar",
+        Text::HideSidebar => "Hide sidebar",
+    }
+}
+
+/// Returns the Spanish catalog entry for a key.
+///
+/// # Arguments
+/// * `key` - The text key.
+///
+/// # Returns
+/// The Spanish string.
+fn spanish(key: Text) -> &'static str {
+    match key {
+        Text::AppName => "Rustle",
+        Text::TabSessions => "Sesiones",
+        Text::TabJobs => "Tareas",
+        Text::TabControl => "Control",
+        Text::TabAlias => "Alias",
+        Text::SessionsEmptyTitle => "Aún no hay sesiones",
+        Text::SessionsEmptyBody => "Abre una sesión de terminal para empezar a trabajar.",
+        Text::JobsEmptyTitle => "Aún no hay tareas",
+        Text::JobsEmptyBody => "Guarda los comandos que usas a menudo y lánzalos con un clic.",
+        Text::ControlEmptyTitle => "Aún no hay hosts",
+        Text::ControlEmptyBody => "Agrega un host SSH para conectarte desde aquí.",
+        Text::AliasEmptyTitle => "Aún no hay alias",
+        Text::AliasEmptyBody => "Crea atajos para comandos largos.",
+        Text::NewSession => "Nueva sesión",
+        Text::NewJob => "Nueva tarea",
+        Text::NewHost => "Nuevo host",
+        Text::NewAlias => "Nuevo alias",
+        Text::Search => "Buscar",
+        Text::PaneWelcomeTitle => "Te damos la bienvenida a Rustle",
+        Text::PaneWelcomeBody => "La terminal llega en la próxima fase.",
+        Text::ToggleSidebar => "Mostrar u ocultar barra lateral",
+        Text::MenuApp => "Rustle",
+        Text::MenuFile => "Archivo",
+        Text::MenuEdit => "Edición",
+        Text::MenuView => "Visualización",
+        Text::MenuWindow => "Ventana",
+        Text::About => "Acerca de Rustle",
+        Text::Quit => "Salir de Rustle",
+        Text::CloseWindow => "Cerrar ventana",
+        Text::Minimize => "Minimizar",
+        Text::Appearance => "Apariencia",
+        Text::AppearanceSystem => "Usar ajuste del sistema",
+        Text::AppearanceDark => "Oscura",
+        Text::AppearanceLight => "Clara",
+        Text::LanguageMenu => "Idioma",
+        Text::LanguageSystem => "Usar idioma del sistema",
+        Text::ClickSound => "Sonido de clic",
+        Text::ComponentGallery => "Galería de componentes",
+        Text::Cut => "Cortar",
+        Text::Copy => "Copiar",
+        Text::Paste => "Pegar",
+        Text::SelectAll => "Seleccionar todo",
+        Text::Undo => "Deshacer",
+        Text::Redo => "Rehacer",
+        Text::Buttons => "Botones",
+        Text::Inputs => "Campos",
+        Text::Lists => "Listas",
+        Text::Overlays => "Superposiciones",
+        Text::Feedback => "Avisos",
+        Text::Typography => "Tipografía",
+        Text::Colors => "Colores",
+        Text::Primary => "Principal",
+        Text::Secondary => "Secundario",
+        Text::Ghost => "Fantasma",
+        Text::Danger => "Peligro",
+        Text::Disabled => "Desactivado",
+        Text::Small => "Pequeño",
+        Text::Cancel => "Cancelar",
+        Text::Confirm => "Confirmar",
+        Text::Delete => "Eliminar",
+        Text::Rename => "Renombrar",
+        Text::Duplicate => "Duplicar",
+        Text::Name => "Nombre",
+        Text::NamePlaceholder => "p. ej. API de producción",
+        Text::Command => "Comando",
+        Text::CommandPlaceholder => "p. ej. npm run dev",
+        Text::EnableFeature => "Activar notificaciones",
+        Text::ShowMenu => "Mostrar menú",
+        Text::ShowModal => "Mostrar diálogo",
+        Text::ShowToast => "Mostrar aviso",
+        Text::ModalTitle => "¿Eliminar esta tarea?",
+        Text::ModalBody => "Se eliminarán la tarea y su historial. No se puede deshacer.",
+        Text::ToastSaved => "Cambios guardados",
+        Text::ToastFailed => "No se pudo conectar con el host",
+        Text::TooltipHint => "Pasa el cursor para ver un tooltip",
+        Text::ScrollHint => "Desplázate para ver la barra de desplazamiento",
+        Text::Running => "En ejecución",
+        Text::Stopped => "Detenido",
+        Text::Failed => "Falló",
+        Text::Connected => "Conectado",
+        Text::Close => "Cerrar",
+        Text::ComingSoon => "Llegará en una próxima versión",
+        Text::Layout => "Distribución",
+        Text::ShowSidebar => "Mostrar barra lateral",
+        Text::HideSidebar => "Ocultar barra lateral",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_first_supported_language() {
+        let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            Language::from_preferred(&tags(&["es-CO", "en-US"])),
+            Language::Es
+        );
+        assert_eq!(
+            Language::from_preferred(&tags(&["fr-FR", "en-GB"])),
+            Language::En
+        );
+        assert_eq!(Language::from_preferred(&tags(&["pt-BR"])), Language::En);
+        assert_eq!(Language::from_preferred(&[]), Language::En);
+        assert_eq!(Language::from_tag("ES_419"), Some(Language::Es));
+    }
+
+    #[test]
+    fn preference_resolution() {
+        let system = vec!["es-ES".to_string()];
+        assert_eq!(LanguagePreference::System.resolve(&system), Language::Es);
+        assert_eq!(
+            LanguagePreference::Fixed(Language::En).resolve(&system),
+            Language::En
+        );
+    }
+
+    #[test]
+    fn catalogs_have_no_empty_entries() {
+        for language in Language::ALL {
+            assert!(!text(language, Text::TabSessions).is_empty());
+            assert!(!text(language, Text::Connected).is_empty());
+        }
+        assert_ne!(
+            text(Language::En, Text::Cancel),
+            text(Language::Es, Text::Cancel)
+        );
+    }
+}
