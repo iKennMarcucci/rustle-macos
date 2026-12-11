@@ -25,6 +25,7 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 futures = "0.3.34"
 rustle-term = { path = "crates/rustle-term" }
 rustle-shell = { path = "crates/rustle-shell" }
+rustle-editor = { path = "crates/rustle-editor" }
 rustle-pty = { path = "crates/rustle-pty" }
 rustle-core = { path = "crates/rustle-core" }
 rustle-ui = { path = "crates/rustle-ui" }

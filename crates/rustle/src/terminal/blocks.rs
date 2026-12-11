@@ -11,6 +11,8 @@ use rustle_term::{
 };
 use unicode_width::UnicodeWidthChar;
 
+use super::command::EditorRows;
+
 const GAP_ROWS: usize = 1;
 const STICKY_MAX_ROWS: usize = 3;
 const WORD_SYMBOLS: &str = "_-./~:@%+#=?&";
@@ -42,6 +44,7 @@ pub enum Source {
     Line { slot: Slot, line: usize, sub: usize },
     Live { index: usize },
     Chip,
+    Editor { row: usize },
     Gap,
 }
 
@@ -82,6 +85,12 @@ pub struct Composition {
 pub struct Labels<'a> {
     pub running: &'a str,
     pub home: &'a str,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Interaction<'a> {
+    pub hover: Option<&'a BlockLink>,
+    pub editor: Option<&'a EditorRows>,
 }
 
 struct Measure {
@@ -131,15 +140,17 @@ struct LiveLayout {
     spill: usize,
     chip: usize,
     live: usize,
+    live_first: bool,
+    editor: usize,
 }
 
 impl LiveLayout {
     /// Counts the rows of the live region.
     ///
     /// # Returns
-    /// Header, spilled, chip and grid rows.
+    /// Header, spilled, chip, grid and editor rows.
     fn total(&self) -> usize {
-        self.header + self.spill + self.chip + self.live
+        self.header + self.spill + self.chip + self.live + self.editor
     }
 }
 
@@ -155,6 +166,7 @@ struct ViewMap {
     top: usize,
     total: usize,
     sources: Vec<Source>,
+    editor_origin: Option<i64>,
 }
 
 #[derive(Default)]
@@ -220,6 +232,28 @@ impl BlockView {
     /// Its source in the last composed frame.
     pub fn source_at(&self, row: u16) -> Option<Source> {
         self.map.sources.get(usize::from(row)).copied()
+    }
+
+    /// Finds the command editor row drawn on a viewport row.
+    ///
+    /// # Arguments
+    /// * `row` - Viewport row.
+    ///
+    /// # Returns
+    /// The editor row, or `None` when the row shows something else.
+    pub fn editor_row(&self, row: u16) -> Option<usize> {
+        match self.source_at(row)? {
+            Source::Editor { row } => Some(row),
+            _ => None,
+        }
+    }
+
+    /// Returns the viewport row where the command editor's first row is drawn.
+    ///
+    /// # Returns
+    /// The row, negative when scrolled above the top, or `None` without a visible editor.
+    pub fn editor_origin(&self) -> Option<i64> {
+        self.map.editor_origin
     }
 
     /// Finds the link under a visible cell.
@@ -399,7 +433,8 @@ impl BlockView {
     /// # Arguments
     /// * `terminal` - The terminal.
     /// * `columns` - The pane width in cells.
-    fn sync(&mut self, terminal: &Terminal, columns: u16) {
+    /// * `editor` - Rows of the command editor shown in place of the shell's input line.
+    fn sync(&mut self, terminal: &Terminal, columns: u16, editor: Option<usize>) {
         if columns != self.columns {
             self.columns = columns;
             self.measures.clear();
@@ -442,7 +477,7 @@ impl BlockView {
                 self.selected = None;
             }
         }
-        self.live = self.live_layout(terminal, columns);
+        self.live = self.live_layout(terminal, columns, editor);
     }
 
     /// Measures the region below the finished blocks.
@@ -450,10 +485,16 @@ impl BlockView {
     /// # Arguments
     /// * `terminal` - The terminal.
     /// * `columns` - The pane width in cells.
+    /// * `editor` - Rows of the command editor, which replaces the shell's input line when shown.
     ///
     /// # Returns
-    /// Row counts of the running header, spilled lines, prompt chip and live grid.
-    fn live_layout(&mut self, terminal: &Terminal, columns: u16) -> LiveLayout {
+    /// Row counts of the running header, spilled lines, prompt chip, live grid and editor.
+    fn live_layout(
+        &mut self,
+        terminal: &Terminal,
+        columns: u16,
+        editor: Option<usize>,
+    ) -> LiveLayout {
         let extent = terminal.live_extent();
         let live = extent.history + extent.used;
         match terminal.running_block() {
@@ -472,15 +513,23 @@ impl BlockView {
                 LiveLayout {
                     header: header_rows(info, columns),
                     spill: self.spill.prefix.last().copied().unwrap_or(0),
-                    chip: 0,
                     live,
+                    ..LiveLayout::default()
                 }
             }
-            None => LiveLayout {
-                header: 0,
-                spill: 0,
-                chip: usize::from(terminal.editing()),
-                live,
+            None => match editor {
+                Some(rows) => LiveLayout {
+                    chip: 1,
+                    live: (extent.history + usize::from(terminal.cursor_position().row)).min(live),
+                    live_first: true,
+                    editor: rows.max(1),
+                    ..LiveLayout::default()
+                },
+                None => LiveLayout {
+                    chip: usize::from(terminal.editing()),
+                    live,
+                    ..LiveLayout::default()
+                },
             },
         }
     }
@@ -529,11 +578,23 @@ impl BlockView {
             });
         }
         local -= live.spill;
+        if live.live_first {
+            if local < live.live {
+                return Some(Source::Live { index: local });
+            }
+            local -= live.live;
+        }
         if local < live.chip {
             return Some(Source::Chip);
         }
         local -= live.chip;
-        (local < live.live).then_some(Source::Live { index: local })
+        if !live.live_first {
+            if local < live.live {
+                return Some(Source::Live { index: local });
+            }
+            local -= live.live;
+        }
+        (local < live.editor).then_some(Source::Editor { row: local })
     }
 
     /// Composes the visible rows of the block list.
@@ -544,7 +605,7 @@ impl BlockView {
     /// * `columns` - The pane width in cells.
     /// * `theme` - The UI theme, for headers and chrome.
     /// * `labels` - Translated words and the home folder.
-    /// * `hover` - The link under the mouse while ⌘ is held.
+    /// * `interaction` - The link under the mouse while ⌘ is held and the command editor rows.
     ///
     /// # Returns
     /// A snapshot of the visible rows and the block decorations over them.
@@ -555,9 +616,13 @@ impl BlockView {
         columns: u16,
         theme: &Theme,
         labels: &Labels<'_>,
-        hover: Option<&BlockLink>,
+        interaction: Interaction<'_>,
     ) -> Composition {
-        self.sync(terminal, columns);
+        self.sync(
+            terminal,
+            columns,
+            interaction.editor.map(|editor| editor.rows.len()),
+        );
         let frozen = self.starts.last().copied().unwrap_or(0);
         let total = frozen + self.live.total();
         let rows = usize::from(viewport);
@@ -573,16 +638,19 @@ impl BlockView {
             columns,
             theme,
             labels,
-            hover,
+            hover: interaction.hover,
+            editor: interaction.editor,
             rows: Vec::with_capacity(rows),
             sources: Vec::with_capacity(rows),
             cursor: None,
+            editor_origin: None,
         };
         painter.fill(top, rows.min(total - top));
         let Painter {
             mut rows,
             mut sources,
             cursor,
+            editor_origin,
             ..
         } = painter;
         let mut chrome = self.chrome(terminal, top, rows.len());
@@ -614,11 +682,18 @@ impl BlockView {
         });
         rows.resize_with(usize::from(viewport), Row::default);
         sources.resize(usize::from(viewport), Source::Gap);
-        let selection = self.selection_spans(top, viewport);
+        let mut selection = self.selection_spans(top, viewport);
+        if let (Some(editor), Some(origin)) = (interaction.editor, editor_origin) {
+            selection.extend(editor.selection.iter().filter_map(|span| {
+                let row = u16::try_from(origin + i64::from(span.row)).ok()?;
+                (row < viewport).then_some(SelectionSpan { row, ..*span })
+            }));
+        }
         self.map = ViewMap {
             top,
             total,
             sources,
+            editor_origin,
         };
         let (background, foreground) = terminal.default_colors();
         Composition {
@@ -944,9 +1019,11 @@ struct Painter<'a, 'b> {
     theme: &'a Theme,
     labels: &'a Labels<'b>,
     hover: Option<&'a BlockLink>,
+    editor: Option<&'a EditorRows>,
     rows: Vec<Row>,
     sources: Vec<Source>,
     cursor: Option<CursorSnapshot>,
+    editor_origin: Option<i64>,
 }
 
 impl Painter<'_, '_> {
@@ -967,6 +1044,7 @@ impl Painter<'_, '_> {
                 Source::Line { slot, line, sub } => self.line(slot, line, sub, end - row),
                 Source::Live { index } => self.live(index, end - row),
                 Source::Chip => self.chip(),
+                Source::Editor { row: first } => self.editor(first, end - row),
                 Source::Gap => {
                     self.push(Row::default(), Source::Gap);
                     1
@@ -1097,11 +1175,48 @@ impl Painter<'_, '_> {
         if self.rows.len() == base {
             self.push(Row::default(), Source::Gap);
         }
-        self.cursor = cursor.and_then(|mut cursor| {
+        if let Some(cursor) = cursor.and_then(|mut cursor| {
             cursor.row = u16::try_from(base + usize::from(cursor.row)).ok()?;
             Some(cursor)
-        });
+        }) {
+            self.cursor = Some(cursor);
+        }
         built
+    }
+
+    /// Adds the visible rows of the command editor and its caret.
+    ///
+    /// # Arguments
+    /// * `first` - First editor row wanted.
+    /// * `room` - Rows left in the viewport.
+    ///
+    /// # Returns
+    /// Rows added.
+    fn editor(&mut self, first: usize, room: usize) -> usize {
+        let Some(editor) = self.editor else {
+            self.push(Row::default(), Source::Gap);
+            return 1;
+        };
+        let base = self.rows.len();
+        let count = editor.rows.len().saturating_sub(first).min(room).max(1);
+        for index in first..first + count {
+            let row = editor.rows.get(index).cloned().unwrap_or_default();
+            self.push(row, Source::Editor { row: index });
+        }
+        let signed = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+        self.editor_origin = Some(signed(base) - signed(first));
+        if let Some(cursor) = &editor.cursor {
+            let row = usize::from(cursor.row);
+            if (first..first + count).contains(&row)
+                && let Ok(row) = u16::try_from(base + row - first)
+            {
+                self.cursor = Some(CursorSnapshot {
+                    row,
+                    ..cursor.clone()
+                });
+            }
+        }
+        count
     }
 
     /// Adds the prompt chip above the input rows.
@@ -1447,7 +1562,7 @@ mod tests {
     use super::*;
     use rustle_core::shell::{MarkerKind, encode_marker};
     use rustle_core::theme::Appearance;
-    use rustle_term::{GridSize, Palette};
+    use rustle_term::{CursorShape, GridSize, Palette};
 
     const NONCE: &str = "00112233445566778899aabbccddeeff";
     const LABELS: Labels<'static> = Labels {
@@ -1524,7 +1639,7 @@ mod tests {
 
     fn compose(view: &mut BlockView, term: &mut Terminal, rows: u16) -> Composition {
         let theme = Theme::builtin(Appearance::Dark);
-        view.compose(term, rows, 20, &theme, &LABELS, None)
+        view.compose(term, rows, 20, &theme, &LABELS, Interaction::default())
     }
 
     #[test]
@@ -1570,6 +1685,83 @@ mod tests {
         let branched = compose(&mut view, &mut term, 4);
         assert_eq!(text(&branched.snapshot.rows[2]), "~/src  main");
         assert!(view.take_branch_requests().is_empty());
+    }
+
+    fn editor_rows(lines: &[&str]) -> EditorRows {
+        let rows = lines
+            .iter()
+            .map(|line| Row {
+                text: vec![TextRun {
+                    column: 0,
+                    cells: u16::try_from(line.len()).unwrap(),
+                    text: line.to_string(),
+                    color: Rgba::WHITE,
+                    bold: false,
+                    italic: false,
+                    underline: UnderlineStyle::None,
+                    underline_color: Rgba::WHITE,
+                    strikethrough: false,
+                    wide: false,
+                }],
+                backgrounds: Vec::new(),
+            })
+            .collect();
+        EditorRows {
+            rows,
+            cursor: Some(CursorSnapshot {
+                row: 1,
+                column: 2,
+                cells: 1,
+                shape: CursorShape::Beam,
+                color: Rgba::WHITE,
+                glyph: None,
+            }),
+            selection: vec![SelectionSpan {
+                row: 0,
+                column: 0,
+                cells: 2,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_editor_replaces_the_input_line_under_the_chip() {
+        let mut term = session();
+        term.feed(b"\rjob done\r\n$ ");
+        let mut view = BlockView::default();
+        let editor = editor_rows(&["ls -l", "ab"]);
+        let theme = Theme::builtin(Appearance::Dark);
+        let interaction = Interaction {
+            hover: None,
+            editor: Some(&editor),
+        };
+        let composed = view.compose(&mut term, 5, 20, &theme, &LABELS, interaction);
+        let rows: Vec<String> = composed.snapshot.rows.iter().map(text).collect();
+        assert_eq!(rows, ["", "job done", "~/src", "ls -l", "ab"]);
+        assert_eq!(view.source_at(1), Some(Source::Live { index: 0 }));
+        assert_eq!(view.source_at(2), Some(Source::Chip));
+        assert_eq!(view.editor_row(3), Some(0));
+        assert_eq!(view.editor_row(4), Some(1));
+        assert_eq!(view.editor_row(2), None);
+        assert_eq!(view.editor_origin(), Some(3));
+        let cursor = composed.snapshot.cursor.unwrap();
+        assert_eq!(
+            (cursor.row, cursor.column, cursor.shape),
+            (4, 2, CursorShape::Beam)
+        );
+        assert!(composed.snapshot.selection.contains(&SelectionSpan {
+            row: 3,
+            column: 0,
+            cells: 2
+        }));
+        view.scroll_by(1, 5);
+        let scrolled = view.compose(&mut term, 5, 20, &theme, &LABELS, interaction);
+        assert_eq!(text(&scrolled.snapshot.rows[4]), "ls -l");
+        assert_eq!(view.editor_origin(), Some(4));
+        assert_eq!(scrolled.snapshot.cursor, None);
+        let plain = compose(&mut view, &mut term, 40);
+        assert!(plain.snapshot.rows.iter().map(text).any(|row| row == "$"));
+        assert_eq!(view.editor_origin(), None);
     }
 
     #[test]

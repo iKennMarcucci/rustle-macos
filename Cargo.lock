@@ -3937,11 +3937,13 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "rustle-core",
+ "rustle-editor",
  "rustle-macos",
  "rustle-pty",
  "rustle-shell",
  "rustle-term",
  "rustle-ui",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

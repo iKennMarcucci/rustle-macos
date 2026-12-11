@@ -1,5 +1,6 @@
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustle_core::shell::{NONCE_BYTES, encode_hex};
@@ -8,6 +9,9 @@ use rustle_shell::INTEGRATION_FILES;
 
 const STATE_DIR: &str = "Library/Application Support/io.github.ikennmarcucci.Rustle";
 const SHELL_DIR: &str = "shell";
+const RUN_DIR: &str = "run";
+const PRIVATE_DIR: u32 = 0o700;
+const PRIVATE_FILE: u32 = 0o600;
 
 /// Returns the folder that holds Rustle's own files.
 ///
@@ -59,6 +63,34 @@ pub fn nonce() -> io::Result<String> {
     Ok(encode_hex(&bytes))
 }
 
+/// Saves a long submission where only the user can read it, for the shell to run and delete.
+///
+/// # Arguments
+/// * `root` - The state root.
+/// * `text` - The submitted text.
+///
+/// # Returns
+/// The path of the new `0600` file inside the `0700` run folder.
+///
+/// # Errors
+/// Returns the I/O error when the folder or the file cannot be written.
+pub fn write_run_file(root: &Path, text: &str) -> io::Result<PathBuf> {
+    let folder = root.join(RUN_DIR);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIR)
+        .create(&folder)?;
+    fs::set_permissions(&folder, Permissions::from_mode(PRIVATE_DIR))?;
+    let path = folder.join(nonce()?);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_FILE)
+        .open(&path)?;
+    file.write_all(text.as_bytes())?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +112,19 @@ mod tests {
         let first = nonce().unwrap();
         assert_eq!(first.len(), NONCE_BYTES * 2);
         assert_ne!(first, nonce().unwrap());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn run_files_are_private_and_unique() {
+        let root = std::env::temp_dir().join(format!("rustle-run-{}", std::process::id()));
+        let first = write_run_file(&root, "echo 'a'\n").unwrap();
+        let second = write_run_file(&root, "b").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "echo 'a'\n");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&first), PRIVATE_FILE);
+        assert_eq!(mode(first.parent().unwrap()), PRIVATE_DIR);
         fs::remove_dir_all(&root).unwrap();
     }
 }

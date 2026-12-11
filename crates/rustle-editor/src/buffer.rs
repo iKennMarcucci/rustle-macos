@@ -4,6 +4,7 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::UnicodeWidthStr;
 
 const UNDO_LIMIT: usize = 200;
+pub const TAB_CELLS: usize = 4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -460,7 +461,7 @@ impl Buffer {
         let end = self.line_end(start);
         let mut width = 0;
         for (index, grapheme) in self.text[start..end].grapheme_indices(true) {
-            let next = width + grapheme.width();
+            let next = width + cells(grapheme);
             if next > column {
                 return start + index;
             }
@@ -477,7 +478,10 @@ impl Buffer {
     /// # Returns
     /// The column in cells.
     fn column(&self, offset: usize) -> usize {
-        self.text[self.line_start(offset)..offset].width()
+        self.text[self.line_start(offset)..offset]
+            .graphemes(true)
+            .map(cells)
+            .sum()
     }
 
     /// Finds the start of the line holding an offset.
@@ -713,6 +717,21 @@ fn floor_char(text: &str, offset: usize) -> usize {
         .rev()
         .find(|index| text.is_char_boundary(*index))
         .unwrap_or(0)
+}
+
+/// Measures the display cells of one grapheme, a tab counting as a fixed indent.
+///
+/// # Arguments
+/// * `grapheme` - One extended grapheme cluster.
+///
+/// # Returns
+/// `TAB_CELLS` for a tab, else its East Asian width.
+pub fn cells(grapheme: &str) -> usize {
+    if grapheme == "\t" {
+        TAB_CELLS
+    } else {
+        grapheme.width()
+    }
 }
 
 /// Converts a UTF-16 offset, as the input method counts, to a byte offset.
