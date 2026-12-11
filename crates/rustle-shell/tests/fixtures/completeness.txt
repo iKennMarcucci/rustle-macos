@@ -1,0 +1,102 @@
++ + true
+- - if true
+- - if true; then
++ + if true; then :; fi
+- - echo "a
+- - echo 'a
+- - echo $'a
+- - ls |
+- - true &&
+- - true ||
++ + true;
++ + true &
+- - cat <<EOF
+- - cat <<'EOF'
+- - cat <<-EOF
++ + cat <<<x
++ - { echo hi }
++ + { echo hi; }
+- - {
++ + for i in 1 2; echo $i
+- - for i in 1 2; do
++ + for i in 1 2; do :; done
+- - for i in 1 2
+- - for i
++ + for ((i=0;i<1;i++)); do :; done
+- - while true
+- - while false; do
++ + while false; do :; done
++ + until true; do :; done
+- - f()
++ + f() { :; }
++ + f() :
+- - function g
++ + function g { :; }
+- - echo $(true
++ + echo $(true)
++ + echo $( (true) )
++ + echo $(case x in x) :;; esac)
+- - echo ${a
++ + echo ${a}
+- - echo `true
++ + echo `true`
+- - [[ -f x
++ + [[ -f x ]]
++ + fi
+- - echo hi \\
++ + !
++ + ! true
+- - case x in
+- - case x in x) :;;
++ + case x in x) :;; esac
++ + case x in (x) :;; esac
+- - case x
+- - a=(1 2
++ + a=(1 2)
++ + ls *.(c|h)
++ + echo hi )
+- - (
+- - ( true
++ + ( true )
+- - (true
+- - echo $((1+2
++ + echo $((1+2))
+- - ((1+2
++ + ((1+2))
++ + echo a # b
+- + echo a # 'b
++ + echo a#'b'
++ + echo \\'
++ + echo "a\\"b"
+- - echo "$(echo ")"
++ + echo "${a:-}"
+- - true && \\
+- - echo <(true
++ + echo <(true)
++ + time
++ + time true
++ + select x in a; do :; done
++ + echo }
++ + echo {
++ + echo if
+- - if true; then echo fi
++ + coproc true
++ + echo a; case
+- - cat <<EOF | true
++ + echo "`true`"
++ + echo $'it\\'s'
+- - x=$(true
++ + echo 'a\nb'
++ + cat <<EOF\nhi\nEOF
+- - cat <<EOF\nhi
++ + cat <<-EOF\n\thi\n\tEOF
+- - cat <<A <<B\na\nA\nb
++ + cat <<A <<B\na\nA\nb\nB
++ + ls |\ngrep x
++ + if true\nthen\n  echo\nfi
++ + for i in 1 2\ndo\n  echo $i\ndone
++ + case $1 in\n  a) echo;;\n  *) :\nesac
++ + echo one \\\ntwo
++ + x=$(\n  echo hi\n)
++ + [[ a &&\nb ]]
++ + for x (a b) echo $x

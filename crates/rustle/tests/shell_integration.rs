@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,7 +10,10 @@ use std::time::{Duration, Instant};
 use rustle_core::color::Rgba;
 use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec};
-use rustle_shell::{INTEGRATION_FILES, LaunchRequest, ShellMetadata, launch};
+use rustle_shell::{
+    CommandIndex, Dialect, INTEGRATION_FILES, LaunchRequest, PathScanner, ShellKind, ShellMetadata,
+    analyze, launch,
+};
 use rustle_term::{GridSize, Palette, SharedTerminal, Terminal};
 
 const NONCE: &str = "5ca1ab1e0ddba11c0ffee00d15ea5e01";
@@ -252,6 +256,47 @@ fn metadata(markers: &[ShellMarker]) -> Option<ShellMetadata> {
         .map(|marker| ShellMetadata::parse(&marker.payload))
 }
 
+struct DiskScanner;
+
+impl PathScanner for DiskScanner {
+    fn executables(&self, directory: &Path) -> Vec<String> {
+        fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                fs::metadata(entry.path())
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    }
+
+    fn is_directory(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+}
+
+const LINTED: &str = "ll | grep x && mkcd d; cd /tmp; git status; ./run.sh; $EDITOR f; command ls; \
+                      FOO=1 printenv FOO; if true; then echo; fi; gti; lsx -l; projects";
+
+fn latest_metadata(shell: &Shell) -> ShellMetadata {
+    let markers = shell.markers.lock().unwrap();
+    metadata(&markers.iter().rev().cloned().collect::<Vec<_>>()).unwrap()
+}
+
+fn lint(shell: &Shell, kind: ShellKind, text: &str) -> (Vec<String>, bool) {
+    let meta = latest_metadata(shell);
+    let analysis = analyze(text, Dialect::new(kind, &meta));
+    let home = PathBuf::from(shell.home());
+    let unknown = CommandIndex::new(&meta, &DiskScanner)
+        .unknown(&analysis.commands, None, Some(&home), &DiskScanner)
+        .into_iter()
+        .map(|range| text[range].to_string())
+        .collect();
+    (unknown, analysis.complete)
+}
+
 fn check_command_cycle(shell: &mut Shell) {
     let markers = shell.run("echo hi");
     assert_eq!(
@@ -470,6 +515,45 @@ alias ll='ls -l'
     }
     let order = fs::read_to_string(shell.path("order.log")).unwrap();
     assert_eq!(order, "profile\nexit-trap\nlogout\n");
+}
+
+#[test]
+fn zsh_lint_knows_path_aliases_functions_builtins_and_options() {
+    let rc = "alias ll='ls -l'\nmkcd() { mkdir -p \"$1\" }\n";
+    let files = [("conf/.zshrc", rc), ("home/projects/.keep", "")];
+    let mut options = Options::new("/bin/zsh");
+    options.files = &files;
+    options.user_zdotdir = Some("conf");
+    let mut shell = Shell::start(options);
+    let zsh = ShellKind::Zsh;
+    assert_eq!(lint(&shell, zsh, LINTED).0, vec!["gti", "lsx", "projects"]);
+    assert_eq!(
+        lint(&shell, zsh, "echo a # it's"),
+        (Vec::new(), false),
+        "comments are off by default in interactive zsh"
+    );
+    shell.run(
+        "setopt interactivecomments autocd; alias -s md=cat; alias gs='git status'; unalias ll",
+    );
+    assert_eq!(lint(&shell, zsh, LINTED).0, vec!["ll", "gti", "lsx"]);
+    assert_eq!(
+        lint(&shell, zsh, "gs; notes.md; ..; echo a # it's"),
+        (Vec::new(), true)
+    );
+}
+
+#[test]
+fn bash_lint_knows_path_aliases_functions_and_builtins() {
+    let profile = "alias ll='ls -l'\nmkcd() { mkdir -p \"$1\"; }\n";
+    let files = [("home/.bash_profile", profile), ("home/projects/.keep", "")];
+    let mut options = Options::new("/bin/bash");
+    options.files = &files;
+    let mut shell = Shell::start(options);
+    let bash = ShellKind::Bash;
+    assert_eq!(lint(&shell, bash, LINTED).0, vec!["gti", "lsx", "projects"]);
+    assert_eq!(lint(&shell, bash, "echo a # it's"), (Vec::new(), true));
+    shell.run("alias gs='git status'; unalias ll; unset -f mkcd");
+    assert_eq!(lint(&shell, bash, "gs; ll; mkcd x").0, vec!["ll", "mkcd"]);
 }
 
 #[test]

@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod commands;
 mod metadata;
+mod syntax;
 
 use std::path::Path;
 
 use rustle_core::shell::NONCE_VARIABLE;
 
+pub use commands::{CommandIndex, PathScanner};
 pub use metadata::ShellMetadata;
+pub use syntax::{Analysis, CommandWord, Dialect, Span, SpanKind, analyze};
 
 pub const USER_ZDOTDIR_VARIABLE: &str = "RUSTLE_USER_ZDOTDIR";
 const ZDOTDIR_VARIABLE: &str = "ZDOTDIR";

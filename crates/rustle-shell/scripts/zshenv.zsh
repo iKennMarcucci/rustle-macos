@@ -28,9 +28,10 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
   }
 
   __rustle_metadata() {
+    local comments=$options[interactivecomments] autocd=$options[autocd]
     emulate -L zsh
     local us=$'\x1f' rs=$'\x1e' fingerprint record name
-    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} $PATH"
+    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} ${(j: :)${(@k)saliases}} $comments$autocd $PATH"
     [[ $fingerprint == "$__rustle_fingerprint" ]] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -38,6 +39,9 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     for name in ${(k)functions}; do [[ $name == __rustle_* ]] || record+="f$us$name$rs"; done
     for name in ${(k)builtins}; do record+="b$us$name$rs"; done
     for name in $reswords; do record+="r$us$name$rs"; done
+    for name in ${(k)saliases}; do record+="s$us$name$rs"; done
+    [[ $comments == on ]] && record+="o${us}comments$rs"
+    [[ $autocd == on ]] && record+="o${us}autocd$rs"
     record+="p$us$PATH$rs"
     __rustle_mark M "$record"
   }

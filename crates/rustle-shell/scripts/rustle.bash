@@ -36,10 +36,11 @@ if [ -n "$__rustle_nonce" ]; then
   }
 
   __rustle_metadata() {
-    local us=$'\037' rs=$'\036' aliases functions fingerprint record name line value
+    local us=$'\037' rs=$'\036' aliases functions options= fingerprint record name line value
     aliases=$(builtin alias -p)
     functions=$(builtin compgen -A function)
-    fingerprint="$aliases$us$functions$us$PATH"
+    builtin shopt -q autocd 2>/dev/null && options="o${us}autocd$rs"
+    fingerprint="$aliases$us$functions$us$options$us$PATH"
     [ "$fingerprint" = "$__rustle_fingerprint" ] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -59,7 +60,7 @@ if [ -n "$__rustle_nonce" ]; then
         *) record="${record}f$us$name$rs" ;;
       esac
     done <<< "$functions"
-    record="$record${__rustle_static}p$us$PATH$rs"
+    record="$record${__rustle_static}${options}p$us$PATH$rs"
     __rustle_mark M "$record"
   }
 

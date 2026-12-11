@@ -7,6 +7,8 @@ pub struct ShellMetadata {
     pub functions: Vec<String>,
     pub builtins: Vec<String>,
     pub reserved: Vec<String>,
+    pub suffix_aliases: Vec<String>,
+    pub options: Vec<String>,
     pub path: String,
 }
 
@@ -38,6 +40,8 @@ impl ShellMetadata {
                 "f" => metadata.functions.push(name),
                 "b" => metadata.builtins.push(name),
                 "r" => metadata.reserved.push(name),
+                "s" => metadata.suffix_aliases.push(name),
+                "o" => metadata.options.push(name),
                 "p" => metadata.path = name,
                 _ => {}
             }
@@ -48,11 +52,24 @@ impl ShellMetadata {
             &mut metadata.functions,
             &mut metadata.builtins,
             &mut metadata.reserved,
+            &mut metadata.suffix_aliases,
+            &mut metadata.options,
         ] {
             names.sort();
             names.dedup();
         }
         metadata
+    }
+
+    /// Tells whether the shell reported an option as set.
+    ///
+    /// # Arguments
+    /// * `name` - The option, as the integration names it (`comments`, `autocd`).
+    ///
+    /// # Returns
+    /// True when it is set.
+    pub fn option(&self, name: &str) -> bool {
+        self.options.iter().any(|option| option == name)
     }
 
     /// Tells whether a word names an alias, function, builtin or reserved word.
@@ -83,7 +100,8 @@ mod tests {
     #[test]
     fn parses_every_record_kind() {
         let payload = "a\u{1f}ll\u{1f}ls -l\u{1e}f\u{1f}mkcd\u{1e}b\u{1f}cd\u{1e}r\u{1f}if\u{1e}\
-                       p\u{1f}/usr/bin:/bin\u{1e}a\u{1f}gs\u{1f}git status\u{1e}";
+                       p\u{1f}/usr/bin:/bin\u{1e}a\u{1f}gs\u{1f}git status\u{1e}\
+                       s\u{1f}md\u{1e}o\u{1f}autocd\u{1e}";
         let metadata = ShellMetadata::parse(payload.as_bytes());
         assert_eq!(
             metadata.aliases,
@@ -96,6 +114,8 @@ mod tests {
         assert_eq!(metadata.builtins, vec!["cd"]);
         assert_eq!(metadata.reserved, vec!["if"]);
         assert_eq!(metadata.path, "/usr/bin:/bin");
+        assert_eq!(metadata.suffix_aliases, vec!["md"]);
+        assert!(metadata.option("autocd") && !metadata.option("comments"));
         assert!(metadata.defines("ll") && metadata.defines("if") && metadata.defines("mkcd"));
         assert!(!metadata.defines("ls"));
     }
