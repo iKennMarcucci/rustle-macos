@@ -10,6 +10,7 @@ pub struct ShellMetadata {
     pub suffix_aliases: Vec<String>,
     pub options: Vec<String>,
     pub path: String,
+    pub history_file: String,
 }
 
 impl ShellMetadata {
@@ -43,6 +44,7 @@ impl ShellMetadata {
                 "s" => metadata.suffix_aliases.push(name),
                 "o" => metadata.options.push(name),
                 "p" => metadata.path = name,
+                "h" => metadata.history_file = name,
                 _ => {}
             }
         }
@@ -101,7 +103,7 @@ mod tests {
     fn parses_every_record_kind() {
         let payload = "a\u{1f}ll\u{1f}ls -l\u{1e}f\u{1f}mkcd\u{1e}b\u{1f}cd\u{1e}r\u{1f}if\u{1e}\
                        p\u{1f}/usr/bin:/bin\u{1e}a\u{1f}gs\u{1f}git status\u{1e}\
-                       s\u{1f}md\u{1e}o\u{1f}autocd\u{1e}";
+                       s\u{1f}md\u{1e}o\u{1f}autocd\u{1e}h\u{1f}/h/.zsh_history\u{1e}";
         let metadata = ShellMetadata::parse(payload.as_bytes());
         assert_eq!(
             metadata.aliases,
@@ -115,6 +117,7 @@ mod tests {
         assert_eq!(metadata.reserved, vec!["if"]);
         assert_eq!(metadata.path, "/usr/bin:/bin");
         assert_eq!(metadata.suffix_aliases, vec!["md"]);
+        assert_eq!(metadata.history_file, "/h/.zsh_history");
         assert!(metadata.option("autocd") && !metadata.option("comments"));
         assert!(metadata.defines("ll") && metadata.defines("if") && metadata.defines("mkcd"));
         assert!(!metadata.defines("ls"));

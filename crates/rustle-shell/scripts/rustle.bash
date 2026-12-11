@@ -40,7 +40,7 @@ if [ -n "$__rustle_nonce" ]; then
     aliases=$(builtin alias -p)
     functions=$(builtin compgen -A function)
     builtin shopt -q autocd 2>/dev/null && options="o${us}autocd$rs"
-    fingerprint="$aliases$us$functions$us$options$us$PATH"
+    fingerprint="$aliases$us$functions$us$options$us$PATH$us${HISTFILE-}"
     [ "$fingerprint" = "$__rustle_fingerprint" ] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -61,6 +61,7 @@ if [ -n "$__rustle_nonce" ]; then
       esac
     done <<< "$functions"
     record="$record${__rustle_static}${options}p$us$PATH$rs"
+    [ -n "${HISTFILE-}" ] && record="${record}h$us$HISTFILE$rs"
     __rustle_mark M "$record"
   }
 

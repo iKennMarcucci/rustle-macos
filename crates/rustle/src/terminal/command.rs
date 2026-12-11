@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,32 @@ use super::paths::PathCache;
 
 const READY_GRACE: Duration = Duration::from_millis(150);
 const STARTUP_GRACE: Duration = Duration::from_secs(5);
+const ITEM_CHARS: usize = 240;
+const LINE_MARK: &str = " ↵ ";
+const ELLIPSIS: char = '…';
 
 pub struct EditorRows {
     pub rows: Vec<Row>,
     pub cursor: Option<CursorSnapshot>,
     pub selection: Vec<SelectionSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchItem {
+    pub position: usize,
+    pub text: String,
+    pub highlight: Option<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchView {
+    pub query: String,
+    pub cursor: usize,
+    pub selection: Range<usize>,
+    pub marked: Option<Range<usize>>,
+    pub items: Vec<SearchItem>,
+    pub selected: Option<usize>,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +129,7 @@ pub struct CommandLine {
     awaiting: bool,
     idle_since: Option<Instant>,
     started_at: Option<Instant>,
+    seeded: bool,
 }
 
 impl CommandLine {
@@ -135,6 +157,7 @@ impl CommandLine {
             awaiting: false,
             idle_since: None,
             started_at: None,
+            seeded: false,
         }
     }
 
@@ -182,15 +205,153 @@ impl CommandLine {
         self.editor.buffer_mut()
     }
 
+    /// Returns the buffer that takes typing: the search query while searching, else the command text.
+    ///
+    /// # Returns
+    /// The focused buffer.
+    pub fn input(&self) -> &Buffer {
+        self.editor.input()
+    }
+
+    /// Returns the buffer that takes typing, for editing.
+    ///
+    /// # Returns
+    /// The focused buffer.
+    pub fn input_mut(&mut self) -> &mut Buffer {
+        self.editor.input_mut()
+    }
+
     /// Types text at the caret after dropping control characters and normalizing line breaks.
     ///
     /// # Arguments
-    /// * `text` - Typed, composed or pasted text.
+    /// * `text` - Typed, composed or pasted text; the one-line search query gets spaces for breaks.
     pub fn insert(&mut self, text: &str) {
-        let text = clean(text);
-        if !text.is_empty() || self.buffer().marked().is_some() {
-            self.editor.buffer_mut().insert(&text);
+        let mut text = clean(text);
+        if self.editor.searching() {
+            text = text.replace(['\n', '\t'], " ");
         }
+        if !text.is_empty() || self.input().marked().is_some() {
+            self.editor.input_mut().insert(&text);
+        }
+    }
+
+    /// Hands out the shell's history file the first time the shell names one.
+    ///
+    /// # Returns
+    /// The absolute path to read, once per command line.
+    pub fn history_source(&mut self) -> Option<PathBuf> {
+        if self.seeded {
+            return None;
+        }
+        let path = PathBuf::from(&self.metadata.as_ref()?.history_file);
+        if !path.is_absolute() {
+            return None;
+        }
+        self.seeded = true;
+        Some(path)
+    }
+
+    /// Puts the shell's saved commands below the ones typed in this session.
+    ///
+    /// # Arguments
+    /// * `entries` - The commands, oldest first.
+    pub fn seed(&mut self, entries: Vec<String>) {
+        let added = self.history.prepend(entries);
+        self.editor.history_grew(added);
+    }
+
+    /// Tells whether the history search is open.
+    ///
+    /// # Returns
+    /// True while searching.
+    pub fn searching(&self) -> bool {
+        self.editor.searching()
+    }
+
+    /// Opens the history search.
+    pub fn open_search(&mut self) {
+        self.editor.open_search(&self.history);
+    }
+
+    /// Closes the history search, leaving the command text as it was.
+    pub fn close_search(&mut self) {
+        self.editor.close_search();
+    }
+
+    /// Closes the history search and puts the selected match in the editor.
+    ///
+    /// # Returns
+    /// True when a match replaced the command text.
+    pub fn accept_search(&mut self) -> bool {
+        self.editor.accept_search(&self.history)
+    }
+
+    /// Closes the history search and puts a given match in the editor.
+    ///
+    /// # Arguments
+    /// * `position` - The match, zero for the newest.
+    ///
+    /// # Returns
+    /// True when the match replaced the command text.
+    pub fn accept_match(&mut self, position: usize) -> bool {
+        if let Some((search, _)) = self.editor.search(&self.history) {
+            search.select(position);
+        }
+        self.editor.accept_search(&self.history)
+    }
+
+    /// Selects the next older or newer match.
+    ///
+    /// # Arguments
+    /// * `older` - True to step towards older entries.
+    pub fn search_step(&mut self, older: bool) {
+        if let Some((search, _)) = self.editor.search(&self.history) {
+            if older {
+                search.older();
+            } else {
+                search.newer();
+            }
+        }
+    }
+
+    /// Describes the history search for drawing: the query and a window of matches around the selected one.
+    ///
+    /// # Arguments
+    /// * `limit` - How many matches to list.
+    ///
+    /// # Returns
+    /// The view, or `None` when not searching.
+    pub fn search_view(&mut self, limit: usize) -> Option<SearchView> {
+        let history = &self.history;
+        let (search, query) = self.editor.search(history)?;
+        let matches = search.matches();
+        let selected = search.selected();
+        let limit = limit.max(1);
+        let needle = query.text().to_lowercase();
+        let items = matches
+            .iter()
+            .enumerate()
+            .skip((selected + 1).saturating_sub(limit))
+            .take(limit)
+            .filter_map(|(position, index)| {
+                let text = one_line(history.get(*index)?);
+                let highlight = find(&text, &needle);
+                Some(SearchItem {
+                    position,
+                    text,
+                    highlight,
+                })
+            })
+            .collect();
+        Some(SearchView {
+            query: query.text().to_string(),
+            cursor: query.cursor(),
+            selection: query.selection().range(),
+            marked: query.marked(),
+            items,
+            selected: (!matches.is_empty()).then_some(selected),
+            total: matches.len(),
+        })
     }
 
     /// Moves up a line, or back through history from the first line.
@@ -341,7 +502,7 @@ impl CommandLine {
             })
             .collect();
         let (row, column) = self.layout.locate(text, buffer.cursor());
-        let cursor = Some(CursorSnapshot {
+        let cursor = (!self.editor.searching()).then_some(CursorSnapshot {
             row: cell(row),
             column: cell(column),
             cells: 1,
@@ -507,6 +668,42 @@ pub fn clean(text: &str) -> String {
     sanitize(&text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+/// Flattens a history entry to one short line for the search list.
+///
+/// # Arguments
+/// * `entry` - The command.
+///
+/// # Returns
+/// The command with line breaks shown as `↵` and long text cut with an ellipsis.
+fn one_line(entry: &str) -> String {
+    let flat = entry.replace('\t', " ").replace('\n', LINE_MARK);
+    match flat.char_indices().nth(ITEM_CHARS) {
+        Some((end, _)) => format!("{}{ELLIPSIS}", &flat[..end]),
+        None => flat,
+    }
+}
+
+/// Finds where a lowercase query first appears in a text, ignoring case.
+///
+/// # Arguments
+/// * `text` - The shown text.
+/// * `needle` - The lowercase query.
+///
+/// # Returns
+/// The byte range in `text`, or `None` when empty, absent or when case folding moves offsets.
+fn find(text: &str, needle: &str) -> Option<Range<usize>> {
+    if needle.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let start = lower.find(needle)?;
+    let end = start + needle.len();
+    (text.is_char_boundary(start) && text.is_char_boundary(end)).then_some(start..end)
+}
+
 /// Converts a count to a cell coordinate.
 ///
 /// # Arguments
@@ -634,6 +831,7 @@ fn selection_spans(text: &str, layout: &Layout, selected: Range<usize>) -> Vec<S
 mod tests {
     use super::*;
     use rustle_core::theme::Appearance;
+    use rustle_editor::Motion;
     use rustle_shell::PathScanner;
 
     struct Names(&'static [&'static str]);
@@ -771,5 +969,100 @@ mod tests {
         assert!(command.starting());
         command.reset();
         assert!(!command.starting());
+    }
+
+    #[test]
+    fn the_shell_history_file_is_read_once_and_goes_below_the_session() {
+        let mut command = line(ShellKind::Zsh, "make");
+        command.take();
+        assert_eq!(command.history_source(), None);
+        command.set_metadata(ShellMetadata {
+            history_file: "relative/.zsh_history".to_string(),
+            ..ShellMetadata::default()
+        });
+        assert_eq!(command.history_source(), None);
+        command.set_metadata(ShellMetadata {
+            history_file: "/home/me/.zsh_history".to_string(),
+            ..ShellMetadata::default()
+        });
+        assert_eq!(
+            command.history_source(),
+            Some(PathBuf::from("/home/me/.zsh_history"))
+        );
+        command.reset();
+        command.set_metadata(ShellMetadata {
+            history_file: "/home/me/.zsh_history".to_string(),
+            ..ShellMetadata::default()
+        });
+        assert_eq!(command.history_source(), None);
+        command.seed(vec!["git status".to_string(), "ls".to_string()]);
+        command.up(false);
+        assert_eq!(command.buffer().text(), "make");
+        command.up(false);
+        assert_eq!(command.buffer().text(), "ls");
+    }
+
+    #[test]
+    fn the_search_lists_one_line_matches_around_the_selection() {
+        let theme = Theme::builtin(Appearance::Dark);
+        let mut command = line(ShellKind::Zsh, "draft");
+        command.seed(
+            [
+                "Git log",
+                "for a in 1\ndo git add $a\ndone",
+                "ls",
+                "git status",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(command.search_view(3), None);
+        command.open_search();
+        assert!(command.searching());
+        assert!(command.rows(80, &theme, "").cursor.is_none());
+        command.insert("GIT\nx");
+        let view = command.search_view(2).unwrap();
+        assert_eq!(view.query, "GIT x");
+        assert_eq!((view.total, view.selected), (0, None));
+        command.input_mut().delete(Motion::Left);
+        command.input_mut().delete(Motion::Left);
+        let view = command.search_view(2).unwrap();
+        assert_eq!((view.total, view.selected, view.cursor), (3, Some(0), 3));
+        let items: Vec<(usize, &str, Option<Range<usize>>)> = view
+            .items
+            .iter()
+            .map(|item| (item.position, item.text.as_str(), item.highlight.clone()))
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                (0, "git status", Some(0..3)),
+                (1, "for a in 1 ↵ do git add $a ↵ done", Some(18..21)),
+            ]
+        );
+        command.search_step(true);
+        command.search_step(true);
+        let view = command.search_view(2).unwrap();
+        assert_eq!(view.selected, Some(2));
+        assert_eq!(
+            view.items
+                .iter()
+                .map(|item| item.position)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        command.search_step(false);
+        assert!(command.accept_search());
+        assert!(!command.searching());
+        assert_eq!(command.buffer().text(), "for a in 1\ndo git add $a\ndone");
+        command.open_search();
+        assert!(command.accept_match(3));
+        assert_eq!(command.buffer().text(), "Git log");
+        command.open_search();
+        command.close_search();
+        assert_eq!(command.buffer().text(), "Git log");
+        assert_eq!(one_line(&"x".repeat(300)).chars().count(), ITEM_CHARS + 1);
+        assert_eq!(find("İstanbul", "i"), None);
+        assert_eq!(find("abc", ""), None);
     }
 }

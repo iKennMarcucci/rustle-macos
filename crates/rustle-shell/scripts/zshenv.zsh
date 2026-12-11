@@ -31,7 +31,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     local comments=$options[interactivecomments] autocd=$options[autocd]
     emulate -L zsh
     local us=$'\x1f' rs=$'\x1e' fingerprint record name
-    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} ${(j: :)${(@k)saliases}} $comments$autocd $PATH"
+    fingerprint="${#functions} ${(j: :)${(@kv)aliases}} ${(j: :)${(@k)saliases}} $comments$autocd $PATH $HISTFILE"
     [[ $fingerprint == "$__rustle_fingerprint" ]] && return
     __rustle_fingerprint=$fingerprint
     record=
@@ -43,6 +43,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     [[ $comments == on ]] && record+="o${us}comments$rs"
     [[ $autocd == on ]] && record+="o${us}autocd$rs"
     record+="p$us$PATH$rs"
+    [[ -n $HISTFILE ]] && record+="h$us$HISTFILE$rs"
     __rustle_mark M "$record"
   }
 

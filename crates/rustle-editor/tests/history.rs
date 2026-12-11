@@ -69,7 +69,12 @@ fn search_moves_between_matches() {
     assert_eq!(search.current(&history), Some("cargo build"));
     search.newer();
     assert_eq!(search.current(&history), Some("cargo test"));
+    search.select(9);
+    assert_eq!(search.current(&history), Some("cargo build"));
+    search.select(1);
+    assert_eq!(search.current(&history), Some("cargo test"));
     search.set_query(&history, "zzz");
+    search.select(3);
     assert_eq!(search.current(&history), None);
 }
 
@@ -103,4 +108,89 @@ fn editor_arrows_move_through_lines_before_history() {
     assert_eq!(editor.buffer().text(), "make");
     editor.down(&history, false);
     assert_eq!(editor.buffer().text(), "make");
+}
+
+#[test]
+fn older_entries_go_below_and_keep_the_walk_and_search_in_place() {
+    let mut history = history(&["git status", "make"]);
+    let mut editor = Editor::new();
+    editor.up(&history, false);
+    assert_eq!(editor.buffer().text(), "make");
+    let revision = history.revision();
+    let added = history.prepend(vec![
+        "ls".to_string(),
+        "ls".to_string(),
+        " ".to_string(),
+        "cargo test".to_string(),
+        "git status".to_string(),
+    ]);
+    assert_eq!(added, 2);
+    assert_ne!(history.revision(), revision);
+    assert_eq!(
+        (0..history.len())
+            .map(|index| history.get(index).unwrap())
+            .collect::<Vec<_>>(),
+        vec!["ls", "cargo test", "git status", "make"]
+    );
+    editor.history_grew(added);
+    editor.up(&history, false);
+    assert_eq!(editor.buffer().text(), "git status");
+    editor.up(&history, false);
+    assert_eq!(editor.buffer().text(), "cargo test");
+    assert_eq!(history.prepend(Vec::new()), 0);
+
+    let mut full = History::new();
+    for index in 0..10_000 {
+        full.push(&format!("cmd {index}"));
+    }
+    assert_eq!(full.prepend(vec!["old".to_string()]), 0);
+    let mut partial = History::new();
+    partial.push("new");
+    let older = (0..10_005).map(|index| format!("old {index}")).collect();
+    assert_eq!(partial.prepend(older), 9_999);
+    assert_eq!(partial.get(0), Some("old 6"));
+    assert_eq!(partial.get(9_999), Some("new"));
+}
+
+#[test]
+fn the_search_session_starts_from_the_text_and_accepts_into_the_editor() {
+    let mut history = history(&["cargo build", "ls", "cargo test"]);
+    let mut editor = Editor::new();
+    editor.buffer_mut().insert("car");
+    editor.open_search(&history);
+    assert!(editor.searching());
+    assert_eq!(editor.input().selected_text(), "car");
+    editor.input_mut().insert("bu");
+    {
+        let (search, query) = editor.search(&history).unwrap();
+        assert_eq!(query.text(), "bu");
+        assert_eq!(search.matches(), &[0]);
+    }
+    editor.input_mut().select_all();
+    editor.input_mut().insert("CARGO");
+    editor.search(&history).unwrap().0.older();
+    let added = history.prepend(vec!["cargo fmt".to_string()]);
+    editor.history_grew(added);
+    {
+        let (search, _) = editor.search(&history).unwrap();
+        assert_eq!(search.matches().len(), 3);
+        assert_eq!(search.current(&history), Some("cargo build"));
+    }
+    assert!(editor.accept_search(&history));
+    assert!(!editor.searching());
+    assert_eq!(editor.buffer().text(), "cargo build");
+    assert_eq!(editor.input().text(), "cargo build");
+
+    editor.buffer_mut().insert("\nmore");
+    editor.open_search(&history);
+    assert_eq!(editor.input().text(), "");
+    editor.input_mut().insert("nothing like it");
+    assert!(!editor.accept_search(&history));
+    assert_eq!(editor.buffer().text(), "cargo build\nmore");
+    editor.open_search(&history);
+    editor.close_search();
+    assert_eq!(editor.buffer().text(), "cargo build\nmore");
+    editor.open_search(&history);
+    editor.submit(&mut history);
+    assert!(!editor.searching());
 }

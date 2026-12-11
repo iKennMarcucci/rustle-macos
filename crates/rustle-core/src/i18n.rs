@@ -174,6 +174,8 @@ pub enum Text {
     CopyCommand,
     CopyOutput,
     MenuTerminal,
+    SearchHistory,
+    NoMatches,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -300,6 +302,8 @@ fn english(key: Text) -> &'static str {
         Text::CopyCommand => "Copy Command",
         Text::CopyOutput => "Copy Output",
         Text::MenuTerminal => "Terminal",
+        Text::SearchHistory => "Search history",
+        Text::NoMatches => "No matches",
     }
 }
 
@@ -412,6 +416,8 @@ fn spanish(key: Text) -> &'static str {
         Text::CopyCommand => "Copiar comando",
         Text::CopyOutput => "Copiar salida",
         Text::MenuTerminal => "Terminal",
+        Text::SearchHistory => "Buscar en el historial",
+        Text::NoMatches => "Sin resultados",
     }
 }
 

@@ -4,17 +4,18 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Task, UTF16Selection,
-    Window, div, prelude::*, px,
+    AnyElement, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Size, Styled,
+    StyledText, Subscription, Task, UTF16Selection, UnderlineStyle, Window, div, point, prelude::*,
+    px,
 };
 use rustle_core::i18n::Text;
-use rustle_core::metrics::{font_size, spacing};
+use rustle_core::metrics::{font_size, radius, spacing, terminal_font};
 use rustle_core::ports::SystemPreferences;
 use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_core::theme::Theme;
-use rustle_editor::{Motion, byte_to_utf16, utf16_to_byte};
+use rustle_editor::{Motion, byte_to_utf16, utf16_to_byte, width};
 use rustle_macos::MacSystemPreferences;
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, user_shell};
 use rustle_shell::{
@@ -27,17 +28,17 @@ use rustle_term::{
     ViewportPoint, encode_alternate_scroll, encode_mouse,
 };
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant};
-use rustle_ui::icon::Icon;
+use rustle_ui::icon::{Icon, IconView};
 use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
 use rustle_ui::state::{ToHsla, UiExt, UiState};
 
 use super::blocks::{self, BlockLink, BlockView, Composition, Interaction, Labels, git_branch};
-use super::command::{CommandLine, clean};
+use super::command::{CommandLine, SearchView, clean};
 use super::element::TerminalElement;
 use super::keys::{EditKey, editor_key, modifiers, terminal_key};
 use super::metrics::{FrameStats, PaneLayout};
-use super::shell::{install_integration, nonce, state_root, write_run_file};
+use super::shell::{install_integration, nonce, read_history, state_root, write_run_file};
 use super::wake::{self, Wake};
 use super::{
     ClearBuffer, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, TerminalSettings,
@@ -69,6 +70,10 @@ const REMOVED_ENV: [&str; 11] = [
 ];
 const LOCALE_VARIABLES: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
 const EOF: u8 = 0x04;
+const SEARCH_ROWS: usize = 8;
+const SEARCH_MAX_WIDTH: f32 = 720.0;
+const SEARCH_ICON: f32 = 14.0;
+const CARET_WIDTH: f32 = 1.5;
 const FALLBACK_LOCALE: &str = "en_US.UTF-8";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +142,9 @@ pub struct TerminalPane {
     stats_timer: Option<Task<()>>,
     grace_timer: Option<Task<()>>,
     index_task: Option<Task<()>>,
+    history_task: Option<Task<()>>,
+    search_above: bool,
+    search_anchor: Option<Point<Pixels>>,
     command: CommandLine,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -280,6 +288,9 @@ impl TerminalPane {
             stats_timer: None,
             grace_timer: None,
             index_task: None,
+            history_task: None,
+            search_above: true,
+            search_anchor: None,
             command: CommandLine::new(ShellKind::Other),
             io: None,
             _subscriptions: subscriptions,
@@ -732,6 +743,7 @@ impl TerminalPane {
                 MarkerKind::Metadata => {
                     self.command
                         .set_metadata(ShellMetadata::parse(&marker.payload));
+                    self.load_history(cx);
                     rescan = true;
                 }
                 MarkerKind::State | MarkerKind::Clear => {}
@@ -758,6 +770,29 @@ impl TerminalPane {
             cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
                 this.grace_timer = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the shell's history file off the main thread the first time the shell names it.
+    ///
+    /// # Arguments
+    /// * `cx` - The pane's context.
+    fn load_history(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.command.history_source() else {
+            return;
+        };
+        let kind = self.command.kind();
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move { read_history(kind, &path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.history_task = None;
+                this.command.seed(entries);
                 cx.notify();
             })
             .ok();
@@ -894,7 +929,7 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.editor_active() {
-            if self.command.buffer().marked().is_some() {
+            if self.command.input().marked().is_some() {
                 return;
             }
             if let Some(key) = editor_key(&event.keystroke) {
@@ -924,6 +959,10 @@ impl TerminalPane {
     /// * `key` - The action.
     /// * `cx` - The pane's context.
     fn edit(&mut self, key: EditKey, cx: &mut Context<Self>) {
+        if self.command.searching() {
+            self.search_key(key, cx);
+            return;
+        }
         let buffer = self.command.buffer_mut();
         match key {
             EditKey::Enter => {
@@ -935,10 +974,11 @@ impl TerminalPane {
             EditKey::Move(motion, extend) => buffer.move_to(motion, extend),
             EditKey::Up(extend) => self.command.up(extend),
             EditKey::Down(extend) => self.command.down(extend),
-            EditKey::Clear => {
+            EditKey::Clear | EditKey::Interrupt => {
                 buffer.select_all();
                 buffer.delete(Motion::Left);
             }
+            EditKey::Search(true) => self.command.open_search(),
             EditKey::EndOfInput if buffer.is_empty() => {
                 self.send_input(vec![EOF], cx);
                 return;
@@ -961,7 +1001,39 @@ impl TerminalPane {
                 self.scroll(target, cx);
                 return;
             }
-            EditKey::Ignore => return,
+            EditKey::Search(false) | EditKey::Ignore => return,
+        }
+        self.view.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Applies a key to the history search: edits the query, moves between matches, accepts or closes.
+    ///
+    /// # Arguments
+    /// * `key` - The action.
+    /// * `cx` - The pane's context.
+    fn search_key(&mut self, key: EditKey, cx: &mut Context<Self>) {
+        let query = self.command.input_mut();
+        match key {
+            EditKey::Enter | EditKey::Newline => {
+                self.command.accept_search();
+            }
+            EditKey::Collapse | EditKey::Interrupt => self.command.close_search(),
+            EditKey::Search(older) => self.command.search_step(older),
+            EditKey::Up(_) => self.command.search_step(self.search_above),
+            EditKey::Down(_) => self.command.search_step(!self.search_above),
+            EditKey::Delete(motion) => query.delete(motion),
+            EditKey::Move(motion, extend) => query.move_to(motion, extend),
+            EditKey::Clear => {
+                query.select_all();
+                query.delete(Motion::Left);
+            }
+            EditKey::EndOfInput => query.delete(Motion::Right),
+            EditKey::ClearScreen => {
+                self.clear_buffer(cx);
+                return;
+            }
+            EditKey::Page(_) | EditKey::Ignore => return,
         }
         self.view.scroll_to_bottom();
         cx.notify();
@@ -1069,7 +1141,7 @@ impl TerminalPane {
     /// # Returns
     /// The selected UTF-16 range and whether the caret sits at its start.
     pub(super) fn editor_selection(&self) -> UTF16Selection {
-        let buffer = self.command.buffer();
+        let buffer = self.command.input();
         let text = buffer.text();
         let selection = buffer.selection();
         let range = selection.range();
@@ -1084,7 +1156,7 @@ impl TerminalPane {
     /// # Returns
     /// The marked UTF-16 range, if composing.
     pub(super) fn editor_marked(&self) -> Option<Range<usize>> {
-        let buffer = self.command.buffer();
+        let buffer = self.command.input();
         let text = buffer.text();
         buffer
             .marked()
@@ -1099,7 +1171,7 @@ impl TerminalPane {
     /// # Returns
     /// The text and the UTF-16 range actually covered.
     pub(super) fn editor_text(&self, range: Range<usize>) -> (String, Range<usize>) {
-        let text = self.command.buffer().text();
+        let text = self.command.input().text();
         let start = utf16_to_byte(text, range.start);
         let end = utf16_to_byte(text, range.end).max(start);
         (
@@ -1121,10 +1193,14 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         match range {
-            Some(range) if self.command.buffer().marked().is_none() => {
-                let current = self.command.buffer().text();
+            Some(range) if self.command.input().marked().is_none() => {
+                let current = self.command.input().text();
                 let bytes = utf16_to_byte(current, range.start)..utf16_to_byte(current, range.end);
-                self.command.buffer_mut().replace(bytes, &clean(text));
+                let mut text = clean(text);
+                if self.command.searching() {
+                    text = text.replace(['\n', '\t'], " ");
+                }
+                self.command.input_mut().replace(bytes, &text);
             }
             _ => self.command.insert(text),
         }
@@ -1148,7 +1224,7 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let text = clean(text);
-        let buffer = self.command.buffer_mut();
+        let buffer = self.command.input_mut();
         if let Some(range) = range
             && buffer.marked().is_none()
         {
@@ -1172,7 +1248,7 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     pub(super) fn editor_unmark(&mut self, cx: &mut Context<Self>) {
-        self.command.buffer_mut().unmark();
+        self.command.input_mut().unmark();
         cx.notify();
     }
 
@@ -1185,6 +1261,16 @@ impl TerminalPane {
     /// The cell bounds, or `None` when the editor is not on screen.
     pub(super) fn editor_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
         let layout = self.layout?;
+        if self.command.searching() {
+            let anchor = self.search_anchor?;
+            let query = self.command.input().text();
+            let offset = utf16_to_byte(query, range.start);
+            let cells = width(&query[..offset]) as f32;
+            return Some(Bounds::new(
+                point(anchor.x + layout.metrics.width * cells, anchor.y),
+                Size::new(layout.metrics.width, layout.metrics.height),
+            ));
+        }
         let origin = self.view.editor_origin()?;
         let offset = utf16_to_byte(self.command.buffer().text(), range.start);
         let (row, column) = self.command.locate(offset);
@@ -1200,6 +1286,9 @@ impl TerminalPane {
     /// # Returns
     /// The UTF-16 offset, or `None` outside the editor rows.
     pub(super) fn editor_index_at(&self, position: Point<Pixels>) -> Option<usize> {
+        if self.command.searching() {
+            return None;
+        }
         let (cell, side) = self.layout?.cell_at(position);
         let row = self.view.editor_row(cell.row)?;
         let column = usize::from(cell.column) + usize::from(side == Side::Right);
@@ -1212,8 +1301,8 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.editor_active() && !self.command.buffer().selection().is_empty() {
-            let text = self.command.buffer().selected_text().to_string();
+        if self.editor_active() && !self.command.input().selection().is_empty() {
+            let text = self.command.input().selected_text().to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             return;
         }
@@ -1258,11 +1347,11 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn cut(&mut self, cx: &mut Context<Self>) {
-        if !self.editor_active() || self.command.buffer().selection().is_empty() {
+        if !self.editor_active() || self.command.input().selection().is_empty() {
             return;
         }
         self.copy(cx);
-        self.command.buffer_mut().delete(Motion::Left);
+        self.command.input_mut().delete(Motion::Left);
         cx.notify();
     }
 
@@ -1275,7 +1364,7 @@ impl TerminalPane {
         if !self.editor_active() {
             return;
         }
-        let buffer = self.command.buffer_mut();
+        let buffer = self.command.input_mut();
         let changed = if redo { buffer.redo() } else { buffer.undo() };
         if changed {
             cx.notify();
@@ -1287,9 +1376,9 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if self.editor_active() && !self.command.buffer().is_empty() {
+        if self.editor_active() && (self.command.searching() || !self.command.buffer().is_empty()) {
             self.view.clear_selection();
-            self.command.buffer_mut().select_all();
+            self.command.input_mut().select_all();
         } else if self.blocks_active() {
             self.view.select_all();
         } else {
@@ -1398,6 +1487,10 @@ impl TerminalPane {
     ) {
         self.focus.focus(window, cx);
         self.menu = None;
+        if self.command.searching() {
+            self.command.close_search();
+            cx.notify();
+        }
         let Some(layout) = self.layout else {
             return;
         };
@@ -1937,6 +2030,262 @@ impl TerminalPane {
         )
     }
 
+    /// Renders the history search beside the command editor, above it when there is room.
+    ///
+    /// # Arguments
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The overlay, or `None` while not searching.
+    fn render_search(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.search_anchor = None;
+        if !self.command.searching() || !self.editor_active() {
+            return None;
+        }
+        let layout = self.layout?;
+        let view = self.command.search_view(SEARCH_ROWS)?;
+        let theme = cx.theme().clone();
+        let metrics = layout.metrics;
+        let item_height = metrics.height + px(spacing::S8);
+        let frame = px(spacing::S4 + 1.0);
+        let listed = view.items.len().max(1) + 1;
+        let estimate = item_height * listed as f32 + frame * 2.0 + px(1.0);
+        let pane_height = layout.bounds.size.height;
+        let grid_top = layout.origin().y - layout.bounds.top();
+        let row_top = |row: i64| grid_top + metrics.height * row as f32;
+        let (chip_top, editor_bottom) = match self.view.editor_origin() {
+            Some(origin) => {
+                let rows = i64::try_from(self.command.row_count()).unwrap_or(1);
+                (row_top(origin - 1), row_top(origin + rows))
+            }
+            None => (pane_height, pane_height),
+        };
+        let gap = px(spacing::S4);
+        let space_above = chip_top - gap;
+        let space_below = pane_height - editor_bottom - gap;
+        let above = space_above >= estimate || space_above > space_below;
+        self.search_above = above;
+        let left = layout.origin().x - layout.bounds.left();
+        let width = (layout.bounds.size.width - left * 2.0).min(px(SEARCH_MAX_WIDTH));
+        let text_offset = px(spacing::S8 + SEARCH_ICON + spacing::S8) + frame;
+        let text_inset = (item_height - metrics.height) / 2.0;
+        let query_top = if above {
+            space_above - frame - item_height + text_inset
+        } else {
+            editor_bottom + gap + frame + text_inset
+        };
+        self.search_anchor = Some(point(
+            layout.bounds.left() + left + text_offset,
+            layout.bounds.top() + query_top,
+        ));
+        let count = view
+            .selected
+            .map(|selected| format!("{}/{}", selected + 1, view.total));
+        let query = div()
+            .flex()
+            .items_center()
+            .gap(px(spacing::S8))
+            .h(item_height)
+            .px(px(spacing::S8))
+            .child(IconView::new(Icon::Search, theme.text.tertiary.hsla()).size(SEARCH_ICON))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .children(self.query_elements(&view, metrics.height, cx)),
+            )
+            .children(count.map(|count| {
+                div()
+                    .flex_none()
+                    .text_size(px(font_size::SM))
+                    .text_color(theme.text.tertiary.hsla())
+                    .child(count)
+            }));
+        let hover = theme.overlay.hover.hsla();
+        let mut items: Vec<AnyElement> =
+            view.items
+                .iter()
+                .map(|item| {
+                    let position = item.position;
+                    let selected = view.selected == Some(position);
+                    let highlights = item.highlight.clone().map(|range| {
+                        (
+                            range,
+                            HighlightStyle {
+                                color: Some(theme.accent.hsla()),
+                                font_weight: Some(FontWeight::BOLD),
+                                ..HighlightStyle::default()
+                            },
+                        )
+                    });
+                    div()
+                        .id(("history-match", position))
+                        .flex()
+                        .items_center()
+                        .h(item_height)
+                        .px(px(spacing::S8))
+                        .rounded(px(radius::CONTROL))
+                        .when(selected, |el| el.bg(theme.overlay.selected.hsla()))
+                        .hover(move |style| style.bg(hover))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.command.accept_match(position);
+                                this.view.scroll_to_bottom();
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div().flex_1().min_w(px(0.0)).truncate().child(
+                                StyledText::new(item.text.clone()).with_highlights(highlights),
+                            ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+        if items.is_empty() {
+            items.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(item_height)
+                    .px(px(spacing::S8))
+                    .text_color(theme.text.tertiary.hsla())
+                    .child(cx.tr(Text::NoMatches).to_string())
+                    .into_any_element(),
+            );
+        }
+        let divider = div()
+            .my(px(spacing::S2))
+            .h(px(1.0))
+            .bg(theme.border.subtle.hsla())
+            .into_any_element();
+        let mut children = Vec::with_capacity(items.len() + 2);
+        if above {
+            children.extend(items.into_iter().rev());
+            children.push(divider);
+            children.push(query.into_any_element());
+        } else {
+            children.push(query.into_any_element());
+            children.push(divider);
+            children.extend(items);
+        }
+        let room = if above { space_above } else { space_below };
+        Some(
+            div()
+                .id("history-search")
+                .absolute()
+                .left(left)
+                .w(width)
+                .when(above, |el| el.bottom(pane_height - space_above))
+                .when(!above, |el| el.top(editor_bottom + gap))
+                .max_h(room.max(item_height * 2.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .when(above, |el| el.justify_end())
+                .overflow_hidden()
+                .p(px(spacing::S4))
+                .rounded(px(radius::MENU))
+                .bg(theme.surface[1].hsla())
+                .border_1()
+                .border_color(theme.border.normal.hsla())
+                .shadow_lg()
+                .font_family(terminal_font::FAMILY)
+                .text_size(metrics.font_size)
+                .line_height(metrics.height)
+                .text_color(theme.text.primary.hsla())
+                .children(children)
+                .into_any_element(),
+        )
+    }
+
+    /// Lays out the search query with its selection, composition and caret.
+    ///
+    /// # Arguments
+    /// * `view` - The search state.
+    /// * `height` - The caret height.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// Text pieces and the caret, or the placeholder while the query is empty.
+    fn query_elements(
+        &self,
+        view: &SearchView,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let caret = div()
+            .flex_none()
+            .w(px(CARET_WIDTH))
+            .h(height)
+            .bg(theme.accent.hsla())
+            .into_any_element();
+        if view.query.is_empty() {
+            return vec![
+                caret,
+                div()
+                    .text_color(theme.text.tertiary.hsla())
+                    .child(cx.tr(Text::SearchHistory).to_string())
+                    .into_any_element(),
+            ];
+        }
+        let styled = |range: Range<usize>| {
+            let mut highlights = Vec::new();
+            let clip = |part: &Range<usize>| {
+                let start = part.start.clamp(range.start, range.end);
+                let end = part.end.clamp(range.start, range.end);
+                (start < end).then(|| start - range.start..end - range.start)
+            };
+            if let Some(part) = clip(&view.selection) {
+                highlights.push((
+                    part,
+                    HighlightStyle {
+                        background_color: Some(theme.selection.hsla()),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+            if let Some(part) = view.marked.as_ref().and_then(clip) {
+                highlights.push((
+                    part,
+                    HighlightStyle {
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(theme.accent.hsla()),
+                            wavy: false,
+                        }),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+            StyledText::new(view.query[range].to_string())
+                .with_highlights(highlights)
+                .into_any_element()
+        };
+        let end = view.query.len();
+        if !view.selection.is_empty() {
+            return vec![styled(0..end)];
+        }
+        let cursor = view.cursor.min(end);
+        let mut pieces = Vec::with_capacity(3);
+        if cursor > 0 {
+            pieces.push(styled(0..cursor));
+        }
+        pieces.push(caret);
+        if cursor < end {
+            pieces.push(styled(cursor..end));
+        }
+        pieces
+    }
+
     /// Renders the link context menu.
     ///
     /// # Arguments
@@ -2000,6 +2349,7 @@ impl Render for TerminalPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = cx.theme().background.hsla();
         let banner = self.render_banner(cx);
+        let search = self.render_search(cx);
         let menu = self.render_menu(cx);
         div()
             .id("terminal-pane")
@@ -2033,6 +2383,7 @@ impl Render for TerminalPane {
             .overflow_hidden()
             .bg(background)
             .child(TerminalElement::new(cx.entity()))
+            .children(search)
             .children(banner)
             .children(menu)
     }

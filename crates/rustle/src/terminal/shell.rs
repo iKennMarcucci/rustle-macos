@@ -1,17 +1,18 @@
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustle_core::shell::{NONCE_BYTES, encode_hex};
 use rustle_pty::home_dir;
-use rustle_shell::INTEGRATION_FILES;
+use rustle_shell::{INTEGRATION_FILES, ShellKind, parse_history};
 
 const STATE_DIR: &str = "Library/Application Support/io.github.ikennmarcucci.Rustle";
 const SHELL_DIR: &str = "shell";
 const RUN_DIR: &str = "run";
 const PRIVATE_DIR: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
+const HISTORY_TAIL: u64 = 4 * 1024 * 1024;
 
 /// Returns the folder that holds Rustle's own files.
 ///
@@ -91,6 +92,51 @@ pub fn write_run_file(root: &Path, text: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Reads the commands in the newest part of a shell's history file, never writing to it.
+///
+/// # Arguments
+/// * `kind` - The shell that writes the file.
+/// * `path` - The file named by the shell's `HISTFILE`.
+///
+/// # Returns
+/// The commands, oldest first; empty when the file is missing, unreadable or not a regular file.
+pub fn read_history(kind: ShellKind, path: &Path) -> Vec<String> {
+    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Vec::new();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let length = file.metadata().map_or(0, |metadata| metadata.len());
+    let start = length.saturating_sub(HISTORY_TAIL);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(HISTORY_TAIL).read_to_end(&mut bytes).is_err()
+    {
+        return Vec::new();
+    }
+    let tail = if start > 0 {
+        entry_boundary(&bytes)
+    } else {
+        &bytes[..]
+    };
+    parse_history(kind, tail)
+}
+
+/// Skips to the first entry that starts inside a cut-off history tail.
+///
+/// # Arguments
+/// * `bytes` - The tail, which may start in the middle of an entry.
+///
+/// # Returns
+/// The bytes after the first line break that does not continue a line.
+fn entry_boundary(bytes: &[u8]) -> &[u8] {
+    bytes
+        .windows(2)
+        .position(|pair| pair[1] == b'\n' && pair[0] != b'\\')
+        .map_or(&[], |index| &bytes[index + 2..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +158,38 @@ mod tests {
         let first = nonce().unwrap();
         assert_eq!(first.len(), NONCE_BYTES * 2);
         assert_ne!(first, nonce().unwrap());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn history_tails_start_on_an_entry_and_odd_files_read_empty() {
+        let root = std::env::temp_dir().join(format!("rustle-history-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let small = root.join("small");
+        fs::write(&small, ": 1:0;ls\nfor a\\\ndone\n").unwrap();
+        assert_eq!(
+            read_history(ShellKind::Zsh, &small),
+            vec!["ls", "for a\ndone"]
+        );
+        assert_eq!(
+            entry_boundary(b"art of one\\\nstill one\nnext\n"),
+            b"next\n"
+        );
+        assert_eq!(entry_boundary(b"no break"), b"");
+        let large = root.join("large");
+        let line = "echo 0123456789\n";
+        let count = usize::try_from(HISTORY_TAIL).unwrap() / line.len() + 10;
+        fs::write(&large, format!("first\n{}last\n", line.repeat(count))).unwrap();
+        let entries = read_history(ShellKind::Bash, &large);
+        assert_eq!(entries.last().map(String::as_str), Some("last"));
+        assert!(!entries.iter().any(|entry| entry == "first"));
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry == "echo 0123456789" || entry == "last")
+        );
+        assert!(read_history(ShellKind::Bash, &root).is_empty());
+        assert!(read_history(ShellKind::Bash, &root.join("missing")).is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 

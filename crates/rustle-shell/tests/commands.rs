@@ -39,6 +39,7 @@ fn metadata(options: &[&str]) -> ShellMetadata {
         suffix_aliases: vec!["md".into()],
         options: options.iter().map(|option| option.to_string()).collect(),
         path: "/usr/bin:/opt/homebrew/bin:relative::/usr/bin".into(),
+        history_file: String::new(),
     }
 }
 

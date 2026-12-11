@@ -12,7 +12,7 @@ use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec};
 use rustle_shell::{
     CommandIndex, Delivery, Dialect, INTEGRATION_FILES, LaunchRequest, PathScanner, ShellKind,
-    ShellMetadata, analyze, deliver, launch, run_file, sanitize,
+    ShellMetadata, analyze, deliver, launch, parse_history, run_file, sanitize,
 };
 use rustle_term::{GridSize, Palette, SharedTerminal, Terminal};
 
@@ -705,6 +705,103 @@ fn bash_runs_editor_submissions_as_one_command_each() {
     let markers = shell.submit(ShellKind::Bash, "# only\n# comments");
     assert!(!kinds(&markers).contains(&MarkerKind::CommandStart));
     check_vi_mode(&mut shell, ShellKind::Bash, "set -o vi");
+}
+
+const HISTORY_TEXTS: [&str; 5] = [
+    "echo 'ñ 日本 🦀'",
+    "for a in 1 2\ndo echo \"$a\"\ndone",
+    ": colon first",
+    "cat <<'EOF'\nheredoc body\nEOF",
+    "echo \"two\nlines\"",
+];
+const BASH_3_HISTORY: [&str; 5] = [
+    "echo 'ñ 日本 🦀'",
+    "for a in 1 2; do echo \"$a\"; done",
+    ": colon first",
+    "cat <<'EOF'",
+    "echo \"two\nlines\"",
+];
+
+fn check_history_file(
+    shell: &mut Shell,
+    kind: ShellKind,
+    write: &str,
+    file: &Path,
+    expected: &[&str],
+) {
+    for text in HISTORY_TEXTS {
+        shell.submit(kind, text);
+    }
+    shell.run(&format!("{write} '{}'", file.display()));
+    let entries = parse_history(kind, &fs::read(file).unwrap());
+    let first = entries
+        .iter()
+        .rposition(|entry| entry == expected[0])
+        .unwrap_or_else(|| panic!("{entries:?}"));
+    assert_eq!(
+        &entries[first..first + expected.len()],
+        expected,
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn zsh_history_files_read_back_as_submitted() {
+    let mut options = Options::new("/bin/zsh");
+    options.blocks = true;
+    let mut shell = Shell::start(options);
+    let named = latest_metadata(&shell).history_file;
+    assert_eq!(named, format!("{}/.zsh_history", shell.home()));
+    let plain = shell.path("plain_history");
+    check_history_file(&mut shell, ShellKind::Zsh, "fc -W", &plain, &HISTORY_TEXTS);
+    let plain_bytes = fs::read(&plain).unwrap();
+    assert!(plain_bytes.windows(2).any(|pair| pair == b"\\:"));
+    assert!(plain_bytes.contains(&0x83), "zsh metafies multibyte text");
+    shell.run("setopt extended_history");
+    let extended = shell.path("extended_history");
+    check_history_file(
+        &mut shell,
+        ShellKind::Zsh,
+        "fc -W",
+        &extended,
+        &HISTORY_TEXTS,
+    );
+    assert!(fs::read(&extended).unwrap().starts_with(b": "));
+    shell.run("HISTFILE=relative");
+    assert_eq!(latest_metadata(&shell).history_file, "relative");
+}
+
+#[test]
+fn bash_history_files_read_back_as_submitted() {
+    let mut options = Options::new("/bin/bash");
+    options.blocks = true;
+    let mut shell = Shell::start(options);
+    let named = latest_metadata(&shell).history_file;
+    assert_eq!(named, format!("{}/.bash_history", shell.home()));
+    let plain = shell.path("plain_history");
+    check_history_file(
+        &mut shell,
+        ShellKind::Bash,
+        "history -w",
+        &plain,
+        &BASH_3_HISTORY,
+    );
+    shell.run("HISTTIMEFORMAT='%F '");
+    let stamped = shell.path("stamped_history");
+    check_history_file(
+        &mut shell,
+        ShellKind::Bash,
+        "history -w",
+        &stamped,
+        &BASH_3_HISTORY,
+    );
+    let text = fs::read_to_string(&stamped).unwrap();
+    assert!(
+        text.lines().any(
+            |line| line.starts_with('#') && line[1..].bytes().all(|byte| byte.is_ascii_digit())
+        ),
+        "{text}"
+    );
 }
 
 #[test]

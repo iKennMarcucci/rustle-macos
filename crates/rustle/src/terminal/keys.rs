@@ -11,9 +11,11 @@ pub enum EditKey {
     Up(bool),
     Down(bool),
     Clear,
+    Interrupt,
     EndOfInput,
     ClearScreen,
     Collapse,
+    Search(bool),
     Page(bool),
     Ignore,
 }
@@ -159,7 +161,11 @@ fn control_key(key: &str) -> Option<EditKey> {
         "h" => EditKey::Delete(Motion::Left),
         "w" => EditKey::Delete(Motion::WordLeft),
         "k" => EditKey::Delete(Motion::LineEnd),
-        "u" | "c" => EditKey::Clear,
+        "u" => EditKey::Clear,
+        "c" => EditKey::Interrupt,
+        "g" => EditKey::Collapse,
+        "r" => EditKey::Search(true),
+        "s" => EditKey::Search(false),
         "d" => EditKey::EndOfInput,
         "l" => EditKey::ClearScreen,
         "enter" => EditKey::Newline,
@@ -234,11 +240,14 @@ mod tests {
         assert_eq!(key("shift-down"), Some(EditKey::Down(true)));
         assert_eq!(key("ctrl-a"), Some(EditKey::Move(Motion::LineStart, false)));
         assert_eq!(key("ctrl-k"), Some(EditKey::Delete(Motion::LineEnd)));
-        assert_eq!(key("ctrl-c"), Some(EditKey::Clear));
+        assert_eq!(key("ctrl-c"), Some(EditKey::Interrupt));
+        assert_eq!(key("ctrl-g"), Some(EditKey::Collapse));
+        assert_eq!(key("ctrl-s"), Some(EditKey::Search(false)));
         assert_eq!(key("ctrl-u"), Some(EditKey::Clear));
         assert_eq!(key("ctrl-d"), Some(EditKey::EndOfInput));
         assert_eq!(key("ctrl-l"), Some(EditKey::ClearScreen));
-        assert_eq!(key("ctrl-r"), Some(EditKey::Ignore));
+        assert_eq!(key("ctrl-r"), Some(EditKey::Search(true)));
+        assert_eq!(key("ctrl-t"), Some(EditKey::Ignore));
         assert_eq!(key("tab"), Some(EditKey::Ignore));
         assert_eq!(key("f5"), Some(EditKey::Ignore));
         assert_eq!(key("escape"), Some(EditKey::Collapse));

@@ -5,6 +5,7 @@ const HISTORY_LIMIT: usize = 10_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
     entries: Vec<String>,
+    revision: u64,
 }
 
 impl History {
@@ -27,6 +28,44 @@ impl History {
         self.entries.push(entry.to_string());
         let excess = self.entries.len().saturating_sub(HISTORY_LIMIT);
         self.entries.drain(..excess);
+        self.revision += 1;
+    }
+
+    /// Puts older commands, such as the shell's saved history, below the recorded ones.
+    ///
+    /// # Arguments
+    /// * `older` - Commands, oldest first.
+    ///
+    /// # Returns
+    /// How many entries went in, which is how far every existing entry moved.
+    pub fn prepend(&mut self, older: Vec<String>) -> usize {
+        let mut kept: Vec<String> = Vec::with_capacity(older.len());
+        for entry in older {
+            if !entry.trim().is_empty() && kept.last() != Some(&entry) {
+                kept.push(entry);
+            }
+        }
+        if kept.last().is_some() && kept.last() == self.entries.first() {
+            kept.pop();
+        }
+        let room = HISTORY_LIMIT.saturating_sub(self.entries.len());
+        let skip = kept.len().saturating_sub(room);
+        kept.drain(..skip);
+        let added = kept.len();
+        if added > 0 {
+            kept.append(&mut self.entries);
+            self.entries = kept;
+            self.revision += 1;
+        }
+        added
+    }
+
+    /// Returns a number that changes whenever entries are added.
+    ///
+    /// # Returns
+    /// The revision.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Counts the entries.
@@ -129,6 +168,16 @@ impl Walk {
         self.index.is_some()
     }
 
+    /// Follows the shown entry after older entries went in below it.
+    ///
+    /// # Arguments
+    /// * `added` - How many entries went in.
+    pub fn shift(&mut self, added: usize) {
+        if let Some(index) = &mut self.index {
+            *index += added;
+        }
+    }
+
     /// Stops walking and forgets the draft.
     pub fn reset(&mut self) {
         self.index = None;
@@ -141,6 +190,7 @@ pub struct Search {
     query: String,
     matches: Vec<usize>,
     selected: usize,
+    revision: u64,
 }
 
 impl Search {
@@ -174,6 +224,22 @@ impl Search {
         self.query = query.to_string();
         self.matches = history.matches(query);
         self.selected = 0;
+        self.revision = history.revision();
+    }
+
+    /// Re-runs the query when it or the history changed, keeping the selected match when only the history did.
+    ///
+    /// # Arguments
+    /// * `history` - The history.
+    /// * `query` - The current query.
+    pub fn sync(&mut self, history: &History, query: &str) {
+        if self.query != query {
+            self.set_query(history, query);
+        } else if self.revision != history.revision() {
+            let selected = self.selected;
+            self.set_query(history, query);
+            self.selected = selected.min(self.matches.len().saturating_sub(1));
+        }
     }
 
     /// Returns the matching entry indices, newest first.
@@ -215,5 +281,13 @@ impl Search {
     /// Selects the next newer match, staying on the newest.
     pub fn newer(&mut self) {
         self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Selects a match by its position, staying within the matches.
+    ///
+    /// # Arguments
+    /// * `position` - Zero for the newest match.
+    pub fn select(&mut self, position: usize) {
+        self.selected = position.min(self.matches.len().saturating_sub(1));
     }
 }
