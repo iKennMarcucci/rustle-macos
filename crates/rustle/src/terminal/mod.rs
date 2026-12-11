@@ -1,9 +1,11 @@
+mod blocks;
 mod element;
 mod glyphs;
 mod input;
 mod keys;
 mod metrics;
 mod pane;
+mod shell;
 mod wake;
 
 use gpui::{App, Global, KeyBinding, actions};

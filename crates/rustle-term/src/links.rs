@@ -3,6 +3,16 @@ use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 
+const SCHEMES: [&str; 8] = [
+    "https://",
+    "http://",
+    "ftp://",
+    "file://",
+    "mailto:",
+    "ssh://",
+    "git://",
+    "gemini://",
+];
 const URL_PATTERN: &str = "(?:https?://|ftp://|file://|mailto:|ssh://|git://|gemini://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s{}\\^⟨⟩`\\\\]+";
 const TRAILING_PUNCTUATION: &[char] = &['.', ',', ':', ';', '!', '?', '\'', '"'];
 const MAX_HYPERLINK_CELLS: usize = 4096;
@@ -50,6 +60,27 @@ impl LinkFinder {
     pub fn visible_links<T>(&mut self, term: &Term<T>) -> Vec<(Point, Point)> {
         let top = Line(-i32::try_from(term.grid().display_offset()).unwrap_or(i32::MAX));
         let bottom = top + i32::try_from(term.screen_lines()).unwrap_or(i32::MAX) - 1;
+        self.links_between(term, top, bottom)
+    }
+
+    /// Finds the cells of every link on some grid lines, for underlining.
+    ///
+    /// # Arguments
+    /// * `term` - The terminal state.
+    /// * `top` - First line.
+    /// * `bottom` - Last line.
+    ///
+    /// # Returns
+    /// Inclusive grid ranges in reading order, overlaps merged.
+    pub fn links_between<T>(
+        &mut self,
+        term: &Term<T>,
+        top: Line,
+        bottom: Line,
+    ) -> Vec<(Point, Point)> {
+        if bottom < top {
+            return Vec::new();
+        }
         let mut ranges = self.visible_urls(term, top, bottom);
         ranges.extend(visible_hyperlinks(term, top, bottom));
         merge_ranges(ranges)
@@ -117,6 +148,58 @@ impl LinkFinder {
             end,
         })
     }
+}
+
+/// Finds the URLs written in a text.
+///
+/// # Arguments
+/// * `text` - The text.
+///
+/// # Returns
+/// Each URL with its character range, trailing punctuation excluded.
+pub(crate) fn text_urls(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut characters = text.char_indices().enumerate().peekable();
+    while let Some((index, (byte, _))) = characters.next() {
+        let rest = &text[byte..];
+        let Some(scheme) = SCHEMES.iter().find(|scheme| rest.starts_with(**scheme)) else {
+            continue;
+        };
+        let end = rest
+            .char_indices()
+            .skip(scheme.chars().count())
+            .find(|(_, character)| !url_char(*character))
+            .map_or(rest.len(), |(offset, _)| offset);
+        let url = trim_url(&rest[..end]);
+        if url.len() <= scheme.len() {
+            continue;
+        }
+        let length = url.chars().count();
+        found.push((index..index + length, url));
+        while characters
+            .peek()
+            .is_some_and(|(next, _)| *next < index + length)
+        {
+            characters.next();
+        }
+    }
+    found
+}
+
+/// Tells whether a character may appear in a URL after its scheme.
+///
+/// # Arguments
+/// * `character` - The character.
+///
+/// # Returns
+/// False for controls, whitespace, quotes, angle and curly brackets, carets, backticks and backslashes.
+fn url_char(character: char) -> bool {
+    !(character.is_control()
+        || character.is_whitespace()
+        || matches!(
+            character,
+            '<' | '>' | '"' | '{' | '}' | '^' | '⟨' | '⟩' | '`' | '\\'
+        ))
 }
 
 /// Removes trailing punctuation and unbalanced closing brackets from a URL match.

@@ -6,7 +6,11 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, CursorShape as AnsiCursorShape, NamedColor};
 use rustle_core::color::Rgba;
 
+use std::ops::Range;
+
+use crate::frozen::FrozenLine;
 use crate::palette::{ColorResolver, Palette};
+use crate::wrap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnderlineStyle {
@@ -181,9 +185,42 @@ impl LinkMarks {
 /// # Returns
 /// A one-cell text run and the background to paint, if not the default.
 fn cell_style(cell: &Cell, column: u16, resolver: &ColorResolver<'_>) -> CellStyle {
-    let flags = cell.flags;
-    let mut foreground = resolver.color(cell.fg);
-    let mut background = resolver.color(cell.bg);
+    let mut text = String::new();
+    text.push(cell.c);
+    if let Some(marks) = cell.zerowidth() {
+        text.extend(marks);
+    }
+    let look = Look {
+        fg: cell.fg,
+        bg: cell.bg,
+        flags: cell.flags,
+        underline: cell.underline_color(),
+    };
+    resolve(text, look, column, resolver)
+}
+
+#[derive(Clone, Copy)]
+struct Look {
+    fg: Color,
+    bg: Color,
+    flags: Flags,
+    underline: Option<Color>,
+}
+
+/// Resolves the colors and attributes of one character cell.
+///
+/// # Arguments
+/// * `text` - The character with its zero-width marks.
+/// * `look` - Colors and attributes; `WIDE_CHAR` makes the run two cells wide.
+/// * `column` - Its column.
+/// * `resolver` - Palette plus program overrides.
+///
+/// # Returns
+/// A one-cell text run and the background to paint, if not the default.
+fn resolve(text: String, look: Look, column: u16, resolver: &ColorResolver<'_>) -> CellStyle {
+    let flags = look.flags;
+    let mut foreground = resolver.color(look.fg);
+    let mut background = resolver.color(look.bg);
     if flags.contains(Flags::DIM) {
         foreground = resolver.dim(foreground);
     }
@@ -191,9 +228,9 @@ fn cell_style(cell: &Cell, column: u16, resolver: &ColorResolver<'_>) -> CellSty
     if inverse {
         std::mem::swap(&mut foreground, &mut background);
     }
-    let paints_background = inverse || cell.bg != Color::Named(NamedColor::Background);
+    let paints_background = inverse || look.bg != Color::Named(NamedColor::Background);
     if paints_background {
-        let source = if inverse { cell.bg } else { cell.fg };
+        let source = if inverse { look.bg } else { look.fg };
         foreground = resolver.legible(source, foreground, background);
     }
     if flags.contains(Flags::HIDDEN) {
@@ -212,14 +249,9 @@ fn cell_style(cell: &Cell, column: u16, resolver: &ColorResolver<'_>) -> CellSty
     } else {
         UnderlineStyle::None
     };
-    let underline_color = cell
-        .underline_color()
+    let underline_color = look
+        .underline
         .map_or(foreground, |color| resolver.color(color));
-    let mut text = String::new();
-    text.push(cell.c);
-    if let Some(marks) = cell.zerowidth() {
-        text.extend(marks);
-    }
     let wide = flags.contains(Flags::WIDE_CHAR);
     CellStyle {
         run: TextRun {
@@ -390,7 +422,8 @@ pub(crate) fn build<T: EventListener>(
         links.apply(&mut style, indexed.point, &mut next_link, palette.link);
         builders[usize::from(row)].push(style, cell.flags.contains(Flags::HIDDEN));
     }
-    let cursor = cursor_snapshot(term, &content.cursor, display_offset, &resolver);
+    let cursor = line_to_viewport(content.cursor.point.line, display_offset, screen_lines)
+        .and_then(|row| cursor_snapshot(term, &content.cursor, row, &resolver));
     let selection = content
         .selection
         .map(|range| selection_spans(range, display_offset, screen_lines, columns))
@@ -410,20 +443,132 @@ pub(crate) fn build<T: EventListener>(
     }
 }
 
+/// Builds paintable rows for some wrapped rows of a frozen line.
+///
+/// # Arguments
+/// * `line` - The frozen line.
+/// * `columns` - Row width in cells.
+/// * `rows` - The wrapped rows wanted.
+/// * `hovered` - Characters of the hovered link, painted in the link color.
+/// * `resolver` - Palette plus program overrides.
+///
+/// # Returns
+/// One row per wanted row; links are underlined.
+pub(crate) fn frozen_rows(
+    line: &FrozenLine,
+    columns: u16,
+    rows: Range<usize>,
+    hovered: Option<Range<usize>>,
+    resolver: &ColorResolver<'_>,
+) -> Vec<Row> {
+    let links = line.links();
+    let mut builders: Vec<RowBuilder> = rows.clone().map(|_| RowBuilder::default()).collect();
+    for (row, column, cluster) in wrap::place(line, columns.max(2)) {
+        if row >= rows.end {
+            break;
+        }
+        if row < rows.start {
+            continue;
+        }
+        let style = cluster.style;
+        let mut flags = style.flags;
+        flags.set(Flags::WIDE_CHAR, cluster.width == 2);
+        let look = Look {
+            fg: style.fg,
+            bg: style.bg,
+            flags,
+            underline: style.underline,
+        };
+        let mut resolved = resolve(cluster.text.to_string(), look, column, resolver);
+        let index = usize::try_from(cluster.index).unwrap_or(usize::MAX);
+        let run = &mut resolved.run;
+        if hovered.as_ref().is_some_and(|range| range.contains(&index)) {
+            run.color = resolver.palette.link;
+            run.underline_color = resolver.palette.link;
+            if run.underline == UnderlineStyle::None {
+                run.underline = UnderlineStyle::Single;
+            }
+        } else if run.underline == UnderlineStyle::None
+            && links.iter().any(|link| link.chars.contains(&index))
+        {
+            run.underline = UnderlineStyle::Single;
+            run.underline_color = run.color;
+        }
+        builders[row - rows.start].push(resolved, style.flags.contains(Flags::HIDDEN));
+    }
+    builders.into_iter().map(RowBuilder::finish).collect()
+}
+
+/// Builds paintable rows for a range of grid lines, history included.
+///
+/// # Arguments
+/// * `term` - The terminal state.
+/// * `palette` - The theme palette.
+/// * `top` - First grid line; negative lines are history.
+/// * `count` - Number of lines.
+/// * `links` - Link cells to underline and the hovered link.
+///
+/// # Returns
+/// The rows and the cursor, with rows counted from `top`.
+pub(crate) fn build_lines<T: EventListener>(
+    term: &Term<T>,
+    palette: &Palette,
+    top: Line,
+    count: usize,
+    links: &LinkMarks,
+) -> (Vec<Row>, Option<CursorSnapshot>) {
+    let mut next_link = 0;
+    let resolver = ColorResolver {
+        palette,
+        overrides: term.colors(),
+    };
+    let grid = term.grid();
+    let columns = grid.columns();
+    let rows = (0..count)
+        .map(|index| {
+            let line = top + i32::try_from(index).unwrap_or(i32::MAX);
+            let mut builder = RowBuilder::default();
+            for column in 0..columns {
+                let cell = &grid[line][Column(column)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let point = Point::new(line, Column(column));
+                let column = u16::try_from(column).unwrap_or(u16::MAX);
+                let mut style = cell_style(cell, column, &resolver);
+                links.apply(&mut style, point, &mut next_link, palette.link);
+                builder.push(style, cell.flags.contains(Flags::HIDDEN));
+            }
+            builder.finish()
+        })
+        .collect();
+    let content = term.renderable_content();
+    let row = i64::from(content.cursor.point.line.0) - i64::from(top.0);
+    let cursor = usize::try_from(row)
+        .ok()
+        .filter(|row| *row < count)
+        .and_then(|row| u16::try_from(row).ok())
+        .and_then(|row| cursor_snapshot(term, &content.cursor, row, &resolver));
+    (rows, cursor)
+}
+
 /// Describes the cursor for painting.
 ///
 /// # Arguments
 /// * `term` - The terminal state.
 /// * `cursor` - The renderable cursor.
-/// * `display_offset` - Lines scrolled back into history.
+/// * `row` - The row the cursor line is painted on.
 /// * `resolver` - Palette plus program overrides.
 ///
 /// # Returns
-/// The cursor, or `None` when it is hidden or scrolled out of view.
+/// The cursor, or `None` when it is hidden.
 fn cursor_snapshot<T>(
     term: &Term<T>,
     cursor: &alacritty_terminal::term::RenderableCursor,
-    display_offset: usize,
+    row: u16,
     resolver: &ColorResolver<'_>,
 ) -> Option<CursorSnapshot> {
     let shape = match cursor.shape {
@@ -433,7 +578,6 @@ fn cursor_snapshot<T>(
         AnsiCursorShape::Beam => CursorShape::Beam,
         AnsiCursorShape::Underline => CursorShape::Underline,
     };
-    let row = line_to_viewport(cursor.point.line, display_offset, term.screen_lines())?;
     let column = cursor.point.column.0.min(term.columns().saturating_sub(1));
     let cell = &term.grid()[Point::new(cursor.point.line, Column(column))];
     let column = u16::try_from(column).ok()?;

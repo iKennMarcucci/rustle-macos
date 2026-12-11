@@ -3942,6 +3942,7 @@ dependencies = [
  "rustle-shell",
  "rustle-term",
  "rustle-ui",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4002,6 +4003,7 @@ version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
  "rustle-core",
+ "unicode-width",
 ]
 
 [[package]]

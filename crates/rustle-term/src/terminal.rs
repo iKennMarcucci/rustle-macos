@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
@@ -6,7 +7,8 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side as GridSide};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Handler, Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, StdSyncHandler};
+use rustle_core::color::Rgba;
 use rustle_core::shell::ShellMarker;
 
 use crate::blocks::{Block, BlockEngine, BlockInfo, Limits, Phase, UNBOUNDED_HISTORY};
@@ -15,8 +17,16 @@ use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
 use crate::markers::MarkerScanner;
 use crate::palette::{ColorResolver, Palette, to_rgb};
-use crate::snapshot::{self, LinkMarks, Snapshot, line_to_viewport, viewport_to_line};
+use crate::snapshot::{
+    self, CursorSnapshot, LinkMarks, Row, Snapshot, line_to_viewport, viewport_to_line,
+};
 use crate::utf8::{self, Utf8Carry};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveExtent {
+    pub history: usize,
+    pub used: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
@@ -93,6 +103,14 @@ pub struct Link {
     pub kind: LinkKind,
     pub start: ViewportPoint,
     pub end: ViewportPoint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveLink {
+    pub target: String,
+    pub kind: LinkKind,
+    pub start: (usize, u16),
+    pub end: (usize, u16),
 }
 
 #[derive(Clone)]
@@ -305,6 +323,168 @@ impl Terminal {
         let mut lines = frozen::freeze(&self.term, Line(-history), Line(bottom));
         frozen::trim_trailing_empty(&mut lines);
         lines.iter().map(|line| line.text().to_string()).collect()
+    }
+
+    /// Returns the default background and foreground, including program overrides.
+    ///
+    /// # Returns
+    /// Background and foreground colors.
+    pub fn default_colors(&self) -> (Rgba, Rgba) {
+        let resolver = ColorResolver {
+            palette: &self.palette,
+            overrides: self.term.colors(),
+        };
+        (
+            resolver.slot(NamedColor::Background as usize),
+            resolver.slot(NamedColor::Foreground as usize),
+        )
+    }
+
+    /// Measures the part of the live grid worth showing under the blocks.
+    ///
+    /// # Returns
+    /// History lines, and screen rows down to the cursor or the last written row.
+    pub fn live_extent(&self) -> LiveExtent {
+        let grid = self.term.grid();
+        let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or(0) + 1;
+        let written = (0..self.term.screen_lines())
+            .rev()
+            .find(|row| !grid[Line(i32::try_from(*row).unwrap_or(i32::MAX))].is_clear())
+            .map_or(0, |row| row + 1);
+        LiveExtent {
+            history: grid.history_size(),
+            used: cursor.max(written),
+        }
+    }
+
+    /// Builds paintable rows of the live grid, links underlined.
+    ///
+    /// # Arguments
+    /// * `first` - First row, counted from the oldest history line.
+    /// * `count` - Number of rows.
+    /// * `hovered` - The hovered link, painted in the link color.
+    ///
+    /// # Returns
+    /// The rows that exist and the cursor, with rows counted from `first`.
+    pub fn live_rows(
+        &mut self,
+        first: usize,
+        count: usize,
+        hovered: Option<&LiveLink>,
+    ) -> (Vec<Row>, Option<CursorSnapshot>) {
+        let available =
+            (self.term.grid().history_size() + self.term.screen_lines()).saturating_sub(first);
+        let count = count.min(available);
+        let top = self.live_line(first);
+        let bottom = top + signed(count) - 1;
+        let marks = LinkMarks {
+            visible: self.links.links_between(&self.term, top, bottom),
+            hovered: hovered.map(|link| (self.live_point(link.start), self.live_point(link.end))),
+        };
+        snapshot::build_lines(&self.term, &self.palette, top, count, &marks)
+    }
+
+    /// Finds the link under a cell of the live grid.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    /// * `column` - The column.
+    ///
+    /// # Returns
+    /// The link and its cells, or `None`.
+    pub fn live_link_at(&mut self, index: usize, column: u16) -> Option<LiveLink> {
+        let history = self.term.grid().history_size();
+        if index >= history + self.term.screen_lines() || usize::from(column) >= self.term.columns()
+        {
+            return None;
+        }
+        let point = Point::new(self.live_line(index), Column(usize::from(column)));
+        let link = self.links.link_at(&self.term, point)?;
+        let cell = |point: Point| {
+            (
+                usize::try_from(i64::from(point.line.0) + i64::try_from(history).unwrap_or(0))
+                    .unwrap_or(0),
+                u16::try_from(point.column.0).unwrap_or(u16::MAX),
+            )
+        };
+        Some(LiveLink {
+            target: link.target,
+            kind: link.kind,
+            start: cell(link.start),
+            end: cell(link.end),
+        })
+    }
+
+    /// Converts a live row index to a grid line.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    ///
+    /// # Returns
+    /// The grid line; negative lines are history.
+    fn live_line(&self, index: usize) -> Line {
+        Line(signed(index) - signed(self.term.grid().history_size()))
+    }
+
+    /// Converts a live cell to a grid point.
+    ///
+    /// # Arguments
+    /// * `cell` - Row counted from the oldest history line, and column.
+    ///
+    /// # Returns
+    /// The grid point.
+    fn live_point(&self, cell: (usize, u16)) -> Point {
+        Point::new(self.live_line(cell.0), Column(usize::from(cell.1)))
+    }
+
+    /// Returns the text of some cells of a live row.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    /// * `cells` - The columns to copy.
+    ///
+    /// # Returns
+    /// The text without trailing blanks, and whether the row continues on the next one.
+    pub fn live_text(&self, index: usize, cells: Range<u16>) -> (String, bool) {
+        let history = self.term.grid().history_size();
+        if index >= history + self.term.screen_lines() {
+            return (String::new(), false);
+        }
+        let line = Line(signed(index) - signed(history));
+        let wraps = frozen::wraps(&self.term, line);
+        let end = usize::from(cells.end).min(self.term.columns());
+        if usize::from(cells.start) >= end {
+            return (String::new(), wraps);
+        }
+        let text = self.term.bounds_to_string(
+            Point::new(line, Column(usize::from(cells.start))),
+            Point::new(line, Column(end - 1)),
+        );
+        (text.trim_end().to_string(), wraps)
+    }
+
+    /// Builds paintable rows for wrapped rows of a frozen line.
+    ///
+    /// # Arguments
+    /// * `line` - The frozen line.
+    /// * `columns` - Row width in cells.
+    /// * `rows` - The wrapped rows wanted.
+    /// * `hovered` - Characters of the hovered link.
+    ///
+    /// # Returns
+    /// One row per wanted row, in the current palette.
+    pub fn frozen_rows(
+        &self,
+        line: &FrozenLine,
+        columns: u16,
+        rows: Range<usize>,
+        hovered: Option<Range<usize>>,
+    ) -> Vec<Row> {
+        let resolver = ColorResolver {
+            palette: &self.palette,
+            overrides: self.term.colors(),
+        };
+        snapshot::frozen_rows(line, columns, rows, hovered, &resolver)
     }
 
     /// Takes the shell integration markers parsed since the last call.
@@ -734,6 +914,17 @@ impl Terminal {
             column: u16::try_from(point.column.0).unwrap_or(u16::MAX),
         }
     }
+}
+
+/// Converts a row count to a grid offset.
+///
+/// # Arguments
+/// * `value` - The count.
+///
+/// # Returns
+/// The count as a signed line offset, saturated.
+fn signed(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// Feeds output to a sink in slices no longer than a limit, each ending on a character boundary.

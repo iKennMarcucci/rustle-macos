@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 use alacritty_terminal::grid::Dimensions;
@@ -5,6 +6,9 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+use crate::links::{LinkKind, text_urls};
+use crate::wrap;
 
 const PRESENTATION: Flags = Flags::INVERSE
     .union(Flags::BOLD)
@@ -17,6 +21,13 @@ const DECORATIONS: Flags = Flags::INVERSE
     .union(Flags::ALL_UNDERLINES)
     .union(Flags::STRIKEOUT);
 const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
+
+pub(crate) const PLAIN: Style = Style {
+    fg: Color::Named(NamedColor::Foreground),
+    bg: Color::Named(NamedColor::Background),
+    flags: Flags::empty(),
+    underline: None,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Style {
@@ -65,12 +76,21 @@ pub(crate) struct LinkRun {
     pub uri: Arc<str>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrozenLink {
+    pub target: String,
+    pub kind: LinkKind,
+    pub chars: Range<usize>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrozenLine {
     pub(crate) text: String,
     pub(crate) runs: Vec<StyleRun>,
     pub(crate) links: Vec<LinkRun>,
     pub(crate) broken: bool,
+    pub(crate) cells: u32,
+    pub(crate) wide: bool,
 }
 
 impl FrozenLine {
@@ -111,6 +131,116 @@ impl FrozenLine {
             .iter()
             .find(|link| link.start <= index && index < link.end)
             .map(|link| &*link.uri)
+    }
+
+    /// Lists the links of the line: OSC 8 hyperlinks, then URLs written outside them.
+    ///
+    /// # Returns
+    /// The hyperlinks, then the URLs.
+    pub fn links(&self) -> Vec<FrozenLink> {
+        let range = |link: &LinkRun| {
+            usize::try_from(link.start).unwrap_or(usize::MAX)
+                ..usize::try_from(link.end).unwrap_or(usize::MAX)
+        };
+        let mut links: Vec<FrozenLink> = self
+            .links
+            .iter()
+            .map(|link| FrozenLink {
+                target: link.uri.to_string(),
+                kind: LinkKind::Hyperlink,
+                chars: range(link),
+            })
+            .collect();
+        for (chars, url) in text_urls(&self.text) {
+            let overlaps = self
+                .links
+                .iter()
+                .map(range)
+                .any(|link| link.start < chars.end && chars.start < link.end);
+            if !overlaps {
+                links.push(FrozenLink {
+                    target: url.to_string(),
+                    kind: LinkKind::Url,
+                    chars,
+                });
+            }
+        }
+        links
+    }
+
+    /// Finds the link holding a character.
+    ///
+    /// # Arguments
+    /// * `index` - The character index.
+    ///
+    /// # Returns
+    /// The link, or `None`.
+    pub fn link_at(&self, index: usize) -> Option<FrozenLink> {
+        self.links()
+            .into_iter()
+            .find(|link| link.chars.contains(&index))
+    }
+
+    /// Finds the character shown in a cell when the line is wrapped to a width.
+    ///
+    /// # Arguments
+    /// * `columns` - Row width in cells.
+    /// * `row` - The wrapped row.
+    /// * `column` - The cell.
+    ///
+    /// # Returns
+    /// The character index, or `None` past the text.
+    pub fn index_at(&self, columns: u16, row: usize, column: u16) -> Option<usize> {
+        wrap::place(self, columns.max(2))
+            .skip_while(|(placed, _, _)| *placed < row)
+            .take_while(|(placed, _, _)| *placed == row)
+            .find(|(_, start, cluster)| *start <= column && column < *start + cluster.width)
+            .and_then(|(_, _, cluster)| usize::try_from(cluster.index).ok())
+    }
+
+    /// Counts the rows the line takes when wrapped to a width.
+    ///
+    /// # Arguments
+    /// * `columns` - Row width in cells.
+    ///
+    /// # Returns
+    /// At least one row; double-width characters never straddle two rows.
+    pub fn visual_rows(&self, columns: u16) -> usize {
+        let columns = columns.max(2);
+        if !self.wide {
+            let rows = self.cells.div_ceil(u32::from(columns)).max(1);
+            return usize::try_from(rows).unwrap_or(usize::MAX);
+        }
+        wrap::place(self, columns)
+            .last()
+            .map_or(1, |(row, _, _)| row + 1)
+    }
+
+    /// Returns the text of some cells of one wrapped row.
+    ///
+    /// # Arguments
+    /// * `columns` - Row width in cells.
+    /// * `row` - The wrapped row.
+    /// * `cells` - The columns to copy; a double-width character counts when its first cell is inside.
+    ///
+    /// # Returns
+    /// The characters with their zero-width marks.
+    pub fn row_text(&self, columns: u16, row: usize, cells: Range<u16>) -> String {
+        wrap::place(self, columns.max(2))
+            .skip_while(|(placed, _, _)| *placed < row)
+            .take_while(|(placed, _, _)| *placed == row)
+            .filter(|(_, column, _)| cells.contains(column))
+            .map(|(_, _, cluster)| cluster.text)
+            .collect()
+    }
+
+    /// Fills in the cell width from the text.
+    ///
+    /// # Returns
+    /// The line, ready to wrap.
+    pub(crate) fn measured(mut self) -> Self {
+        (self.cells, self.wide) = wrap::measure(&self);
+        self
     }
 
     /// Estimates the heap bytes held by the line.
@@ -218,7 +348,7 @@ impl LineBuilder {
         line.broken = broken;
         line.text.shrink_to_fit();
         line.runs.shrink_to_fit();
-        line
+        line.measured()
     }
 }
 

@@ -8,10 +8,12 @@ use gpui::{
     outline, point, px, relative, size,
 };
 use rustle_core::metrics::spacing;
+use rustle_core::theme::Theme;
 use rustle_term::{CursorShape, Snapshot, TextRun, UnderlineStyle as TermUnderline};
 use rustle_ui::state::{ToHsla, UiExt};
 
 use super::TerminalSettings;
+use super::blocks::{Chrome, ChromeKind};
 use super::glyphs::{self, Piece};
 use super::input::TerminalInputHandler;
 use super::metrics::{CellMetrics, PaneLayout, terminal_font};
@@ -25,6 +27,8 @@ const STRIKE_POSITION: f32 = 0.52;
 const SCROLL_THUMB_WIDTH: f32 = 4.0;
 const SCROLL_THUMB_MIN: f32 = 24.0;
 const STATS_FONT_SIZE: f32 = 11.0;
+const RAIL_WIDTH: f32 = 3.0;
+const SELECTED_FILL_ALPHA: f32 = 0.08;
 
 struct PaintedText {
     origin: Point<Pixels>,
@@ -59,6 +63,7 @@ struct ImePaint {
 pub struct Prepared {
     layout: PaneLayout,
     snapshot: Snapshot,
+    chrome: Vec<(Bounds<Pixels>, Hsla)>,
     hitbox: Hitbox,
     texts: Vec<PaintedText>,
     drawn: Vec<DrawnGlyph>,
@@ -208,6 +213,69 @@ fn scroll_thumb(snapshot: &Snapshot, layout: &PaneLayout) -> Option<Bounds<Pixel
     ))
 }
 
+/// Turns block decorations into colored rectangles, fills first and edges last.
+///
+/// # Arguments
+/// * `chrome` - The decorations, in viewport rows.
+/// * `layout` - The pane grid.
+/// * `theme` - The UI theme.
+///
+/// # Returns
+/// Rectangles in paint order.
+fn chrome_quads(
+    chrome: &[Chrome],
+    layout: &PaneLayout,
+    theme: &Theme,
+) -> Vec<(Bounds<Pixels>, Hsla)> {
+    let height = layout.metrics.height;
+    let left = layout.bounds.left();
+    let width = layout.bounds.size.width;
+    let top = |row: i64| layout.origin().y + height * row as f32;
+    let band = |item: &Chrome| {
+        Bounds::new(
+            point(left, top(item.row)),
+            size(width, height * item.rows as f32),
+        )
+    };
+    let rail = |item: &Chrome| {
+        Bounds::new(
+            point(left, top(item.row)),
+            size(px(RAIL_WIDTH), height * item.rows as f32),
+        )
+    };
+    let line = |y: Pixels| Bounds::new(point(left, y), size(width, px(1.0)));
+    let mut fills = Vec::new();
+    let mut sticky = Vec::new();
+    let mut edges = Vec::new();
+    for item in chrome {
+        match item.kind {
+            ChromeKind::Separator => edges.push((
+                line(top(item.row) - height / 2.0),
+                theme.border.subtle.hsla(),
+            )),
+            ChromeKind::Failed => {
+                fills.push((band(item), theme.block.failed_fill.hsla()));
+                edges.push((rail(item), theme.block.failed_rail.hsla()));
+            }
+            ChromeKind::Selected => {
+                let color = theme.block.selected_border;
+                fills.push((band(item), color.with_alpha(SELECTED_FILL_ALPHA).hsla()));
+                edges.push((rail(item), color.hsla()));
+            }
+            ChromeKind::Sticky => {
+                sticky.push((band(item), theme.surface[1].hsla()));
+                edges.push((
+                    line(top(item.row + item.rows) - px(1.0)),
+                    theme.border.subtle.hsla(),
+                ));
+            }
+        }
+    }
+    fills.extend(sticky);
+    fills.extend(edges);
+    fills
+}
+
 impl Element for TerminalElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepared;
@@ -247,10 +315,19 @@ impl Element for TerminalElement {
         let metrics = CellMetrics::measure(window, settings.font_size);
         let layout = PaneLayout::new(bounds, metrics);
         self.pane.update(cx, |pane, cx| pane.set_layout(layout, cx));
+        let composed = self
+            .pane
+            .update(cx, |pane, cx| pane.compose_blocks(&layout, cx));
         let theme = cx.theme().clone();
         let pane = self.pane.read(cx);
         let link_hover = pane.link_hover();
-        let snapshot = pane.terminal().lock().snapshot(link_hover);
+        let (snapshot, chrome) = match composed {
+            Some(composition) => (
+                composition.snapshot,
+                chrome_quads(&composition.chrome, &layout, &theme),
+            ),
+            None => (pane.terminal().lock().snapshot(link_hover), Vec::new()),
+        };
         let focused = pane.focus().is_focused(window) && window.is_window_active();
         let (texts, drawn, decorations) = shape_rows(&snapshot, &layout, window);
         let ime = pane.ime().cloned();
@@ -338,13 +415,14 @@ impl Element for TerminalElement {
         Prepared {
             layout,
             snapshot,
+            chrome,
             hitbox,
             texts,
             drawn,
             decorations,
             cursor,
             ime,
-            pointing: link_hover.is_some(),
+            pointing: link_hover.is_some() || pane.block_link_hovered(),
             selection_color: theme.selection.hsla(),
             thumb,
             stats,
@@ -374,6 +452,9 @@ impl Element for TerminalElement {
         window.set_cursor_style(cursor_style, &prepared.hitbox);
         window.paint_quad(fill(bounds, prepared.snapshot.background.hsla()));
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for (rect, color) in &prepared.chrome {
+                window.paint_quad(fill(*rect, *color));
+            }
             for (row, cells) in prepared.snapshot.rows.iter().enumerate() {
                 let row = u16::try_from(row).unwrap_or(u16::MAX);
                 for run in &cells.backgrounds {

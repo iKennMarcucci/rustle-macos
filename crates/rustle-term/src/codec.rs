@@ -329,7 +329,10 @@ fn read_line(
         runs,
         links,
         broken,
-    })
+        cells: 0,
+        wide: false,
+    }
+    .measured())
 }
 
 /// Encodes a style as a fixed-width record.
