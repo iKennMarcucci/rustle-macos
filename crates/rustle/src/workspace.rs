@@ -1,29 +1,48 @@
+mod history;
+
+use std::path::PathBuf;
 use std::time::Duration;
 
+use futures::channel::oneshot;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AppContext, Axis, Context, DragMoveEvent, Entity,
-    FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, Styled,
-    Subscription, Window, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, Axis, Context, DragMoveEvent, Entity,
+    FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use rustle_core::i18n::Text;
 use rustle_core::ids::{IdAllocator, SessionId};
 use rustle_core::metrics::{CubicBezier, Motion, font_size, font_weight, size, spacing};
+use rustle_session::{
+    Branch, CloseOutcome, Direction, PaneKey, PaneNode, PaneRecord, PaneTree, RESTORED_LINES,
+    RestoredSession, SessionState, SessionUid, Snapshot, SplitAxis, StoreError, Tracker,
+    pane_blocks,
+};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton, PressKeepsFocus};
 use rustle_ui::icon::Icon;
-use rustle_ui::input::TextInput;
+use rustle_ui::input::{InputEvent, TextInput};
 use rustle_ui::layout::{ResizeDrag, ResizeHandle, clamp_panel};
-use rustle_ui::list::{EmptyState, ListRow, Status, StatusDot, TabSpec, TabStrip};
+use rustle_ui::list::{EmptyState, Status, TabSpec, TabStrip};
 use rustle_ui::overlay::{ToastKind, ToastStack, toast_stack};
 use rustle_ui::state::{ToHsla, UiExt, UiState, appearance_of, set_system_appearance};
 
 use crate::actions::{
-    CloseSession, CloseWindow, Minimize, NewSession, ShowAlias, ShowControl, ShowJobs,
-    ShowSessions, ToggleSidebar,
+    ClosePane, CloseSession, CloseWindow, Minimize, NewIncognitoSession, NewSession, ResetAllData,
+    SelectPaneAbove, SelectPaneBelow, SelectPaneLeft, SelectPaneRight, ShowAlias, ShowControl,
+    ShowJobs, ShowSessions, SplitDown, SplitRight, ToggleSidebar,
 };
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
+use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
 
+use history::History;
+pub use history::bind_keys;
+
 const SIDEBAR_DRAG: &str = "sidebar";
+const SPLIT_DRAG_PREFIX: &str = "split:";
+const MIN_PANE_WIDTH: f32 = 120.0;
+const MIN_PANE_HEIGHT: f32 = 80.0;
+const INACTIVE_SCRIM: f32 = 0.35;
+const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -97,10 +116,136 @@ impl SidebarTab {
     }
 }
 
+struct PaneSlot {
+    key: PaneKey,
+    view: Entity<TerminalPane>,
+    _subscription: Subscription,
+}
+
 struct Session {
     id: SessionId,
-    pane: Entity<TerminalPane>,
-    _subscription: Subscription,
+    tree: PaneTree,
+    panes: Vec<PaneSlot>,
+    focused: PaneKey,
+    tracker: Option<Tracker>,
+    layout_save: Option<Task<()>>,
+    name: Option<String>,
+    pinned: bool,
+    incognito: bool,
+}
+
+impl Session {
+    /// Returns the title the session list shows.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// The session's name, or its focused pane's title.
+    fn display_title(&self, cx: &App) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.focused_pane()
+                .map(|pane| pane.read(cx).title())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Describes the session as the store keeps it.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// The focused pane's title, the layout and each pane's folder and shell.
+    fn snapshot(&self, cx: &App) -> Snapshot {
+        let panes = self
+            .panes
+            .iter()
+            .map(|slot| {
+                let pane = slot.view.read(cx);
+                PaneRecord {
+                    key: slot.key,
+                    cwd: pane
+                        .cwd()
+                        .map(|cwd| cwd.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    shell: pane.shell().to_string(),
+                }
+            })
+            .collect();
+        Snapshot {
+            title: self
+                .focused_pane()
+                .map(|pane| pane.read(cx).title())
+                .unwrap_or_default(),
+            layout: self.tree.to_layout(),
+            panes,
+        }
+    }
+
+    /// Returns the view of a pane.
+    ///
+    /// # Arguments
+    /// * `key` - The pane.
+    ///
+    /// # Returns
+    /// The view, if the pane exists.
+    fn pane(&self, key: PaneKey) -> Option<&Entity<TerminalPane>> {
+        self.panes
+            .iter()
+            .find(|slot| slot.key == key)
+            .map(|slot| &slot.view)
+    }
+
+    /// Returns the view of the focused pane.
+    ///
+    /// # Returns
+    /// The view, if the session has one.
+    fn focused_pane(&self) -> Option<&Entity<TerminalPane>> {
+        self.pane(self.focused)
+            .or_else(|| self.panes.first().map(|slot| &slot.view))
+    }
+
+    /// Sums up the panes' shells for the session list.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// Running while any shell runs, else the focused pane's outcome.
+    fn status(&self, cx: &gpui::App) -> Status {
+        let running = self.panes.iter().any(|slot| {
+            matches!(
+                slot.view.read(cx).status(),
+                PaneStatus::Starting | PaneStatus::Running
+            )
+        });
+        if running {
+            return Status::Running;
+        }
+        match self.focused_pane().map(|pane| pane.read(cx).status()) {
+            Some(PaneStatus::Exited(0)) => Status::Stopped,
+            _ => Status::Failed,
+        }
+    }
+}
+
+/// Builds the drag id of a split divider.
+///
+/// # Arguments
+/// * `path` - The branches from the root to the split.
+///
+/// # Returns
+/// `split:` followed by one digit per branch (1 first, 2 second).
+fn split_drag_id(path: &[Branch]) -> SharedString {
+    let digits: String = path
+        .iter()
+        .map(|branch| match branch {
+            Branch::First => '1',
+            Branch::Second => '2',
+        })
+        .collect();
+    format!("{SPLIT_DRAG_PREFIX}{digits}").into()
 }
 
 pub struct Workspace {
@@ -113,6 +258,7 @@ pub struct Workspace {
     sidebar_width: Pixels,
     sidebar_animating: bool,
     search: Entity<TextInput>,
+    history: History,
     toasts: Entity<ToastStack>,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,10 +269,15 @@ impl Workspace {
     /// # Arguments
     /// * `window` - The main window.
     /// * `cx` - The view's context.
+    /// * `opened` - Says whether the session store opened.
     ///
     /// # Returns
     /// The workspace, observing the system appearance and the UI language.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opened: oneshot::Receiver<Result<(), StoreError>>,
+    ) -> Self {
         let placeholder = cx.tr(Text::Search);
         let search = cx.new(|cx| TextInput::new(placeholder, cx));
         let subscriptions = vec![
@@ -137,6 +288,10 @@ impl Workspace {
                 let placeholder = cx.tr(Text::Search);
                 this.search
                     .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+            }),
+            cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
+                let InputEvent::Changed(text) = event;
+                this.search_changed(text, cx);
             }),
         ];
         let focus = cx.focus_handle();
@@ -151,31 +306,318 @@ impl Workspace {
             sidebar_width: px(size::SIDEBAR_DEFAULT),
             sidebar_animating: false,
             search,
+            history: History::new(cx.focus_handle()),
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };
-        workspace.new_session(window, cx);
+        workspace.watch_store(opened, cx);
+        workspace.new_session(false, window, cx);
         workspace
+    }
+
+    /// Warns once when the session store could not open, since nothing will be saved.
+    ///
+    /// # Arguments
+    /// * `opened` - The store's reply.
+    /// * `cx` - The view's context.
+    fn watch_store(
+        &self,
+        opened: oneshot::Receiver<Result<(), StoreError>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if matches!(opened.await, Ok(Ok(()))) {
+                this.update(cx, |this, cx| this.reload_history(cx)).ok();
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let message = cx.tr(Text::HistoryUnavailable);
+                this.toasts
+                    .update(cx, |toasts, cx| toasts.push(ToastKind::Error, message, cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens a session with a fresh login shell and focuses it.
     ///
     /// # Arguments
+    /// * `incognito` - True to keep the session out of the store.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
-    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_session(&mut self, incognito: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.ids.next_session();
-        let pane = cx.new(|cx| TerminalPane::new(window, cx));
-        let subscription = cx.subscribe(&pane, |_, _, _: &PaneEvent, cx| cx.notify());
+        let tree = PaneTree::new();
+        let key = tree.leaves()[0];
+        let uid = if incognito { None } else { recording_uid(cx) };
+        let slot = self.make_pane(id, key, None, uid.is_some(), window, cx);
         self.sessions.push(Session {
             id,
-            pane,
-            _subscription: subscription,
+            tree,
+            panes: vec![slot],
+            focused: key,
+            tracker: None,
+            layout_save: None,
+            name: None,
+            pinned: false,
+            incognito,
         });
+        if let Some(uid) = uid {
+            self.start_record(id, uid, cx);
+        }
         self.activate(id, window, cx);
     }
 
-    /// Shows a session and gives its terminal keyboard focus.
+    /// Opens a stored session again: its layout, its blocks read-only and new shells in each pane's last folder.
+    ///
+    /// # Arguments
+    /// * `restored` - The stored session.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn resume_session(
+        &mut self,
+        restored: RestoredSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let RestoredSession {
+            summary,
+            tree,
+            panes,
+            blocks,
+            history,
+        } = restored;
+        let id = self.ids.next_session();
+        let mut slots = Vec::new();
+        for (key, blocks) in pane_blocks(&tree, blocks, RESTORED_LINES) {
+            let cwd = panes
+                .iter()
+                .find(|pane| pane.key == key && !pane.cwd.is_empty())
+                .map(|pane| PathBuf::from(&pane.cwd));
+            let slot = self.make_pane(id, key, cwd, true, window, cx);
+            let commands = history.clone();
+            slot.view
+                .update(cx, |pane, _| pane.restore(blocks, commands));
+            slots.push(slot);
+        }
+        let Some(focused) = slots.first().map(|slot| slot.key) else {
+            return;
+        };
+        let uid = summary.uid;
+        self.sessions.push(Session {
+            id,
+            tree,
+            panes: slots,
+            focused,
+            tracker: Some(Tracker::resume(uid)),
+            layout_save: None,
+            name: summary.custom_title,
+            pinned: summary.pinned,
+            incognito: false,
+        });
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| library.set_state(&uid, SessionState::Open, now_ms()));
+        }
+        self.sync_record(id, cx);
+        self.reload_history(cx);
+        self.activate(id, window, cx);
+    }
+
+    /// Creates the stored session and starts following its changes.
+    ///
+    /// # Arguments
+    /// * `id` - The open session.
+    /// * `uid` - Its new stored id.
+    /// * `cx` - The view's context.
+    fn start_record(&mut self, id: SessionId, uid: SessionUid, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.session(id).map(|session| session.snapshot(cx)) else {
+            return;
+        };
+        let (tracker, row) = Tracker::new(uid, &snapshot, now_ms());
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| library.open(row));
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.tracker = Some(tracker);
+        }
+        self.sync_record(id, cx);
+        self.schedule_reload(cx);
+    }
+
+    /// Stores what changed in a recorded session: title, layout, pane folders.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `cx` - The view's context.
+    fn sync_record(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let Some(snapshot) = self
+            .session(id)
+            .filter(|session| session.tracker.is_some())
+            .map(|session| session.snapshot(cx))
+        else {
+            return;
+        };
+        let Some(tracker) = self
+            .session_mut(id)
+            .and_then(|session| session.tracker.as_mut())
+        else {
+            return;
+        };
+        let changes = tracker.changes(snapshot);
+        let uid = tracker.uid();
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| {
+                changes
+                    .into_iter()
+                    .try_for_each(|change| library.update(&uid, change))
+            });
+        }
+    }
+
+    /// Stores the blocks a pane finished, then the session's new state.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `key` - The pane.
+    /// * `view` - The pane's view.
+    /// * `cx` - The view's context.
+    fn record_blocks(
+        &mut self,
+        id: SessionId,
+        key: PaneKey,
+        view: &Entity<TerminalPane>,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = view.update(cx, |pane, _| pane.take_finished());
+        let Some(uid) = self
+            .session(id)
+            .and_then(|session| session.tracker.as_ref())
+            .map(Tracker::uid)
+        else {
+            return;
+        };
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| {
+                blocks.into_iter().try_for_each(|(block, branch)| {
+                    library.record(&uid, key, block, branch.as_deref(), now_ms())
+                })
+            });
+        }
+        self.sync_record(id, cx);
+        self.schedule_reload(cx);
+    }
+
+    /// Stores a session's layout once its dividers stop moving.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    /// * `cx` - The view's context.
+    fn schedule_layout_save(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAYOUT_SAVE_DELAY).await;
+            this.update(cx, |this, cx| this.sync_record(id, cx)).ok();
+        });
+        if let Some(session) = self.session_mut(id)
+            && session.tracker.is_some()
+        {
+            session.layout_save = Some(task);
+        }
+    }
+
+    /// Creates a pane view and follows its events.
+    ///
+    /// # Arguments
+    /// * `session` - The session that owns the pane.
+    /// * `key` - The pane's key in the session tree.
+    /// * `cwd` - The folder its shell starts in.
+    /// * `record` - True when its finished blocks are stored.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The pane slot.
+    fn make_pane(
+        &mut self,
+        session: SessionId,
+        key: PaneKey,
+        cwd: Option<PathBuf>,
+        record: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneSlot {
+        let view = cx.new(|cx| {
+            let mut pane = TerminalPane::new(cwd, window, cx);
+            pane.set_recording(record);
+            pane
+        });
+        let subscription = cx.subscribe(&view, move |this, view, event: &PaneEvent, cx| {
+            match event {
+                PaneEvent::Focused => {
+                    this.pane_focused(session, key);
+                    this.sync_record(session, cx);
+                }
+                PaneEvent::TitleChanged => this.sync_record(session, cx),
+                PaneEvent::BlocksFinished => this.record_blocks(session, key, &view, cx),
+                PaneEvent::StatusChanged => {}
+            }
+            cx.notify();
+        });
+        PaneSlot {
+            key,
+            view,
+            _subscription: subscription,
+        }
+    }
+
+    /// Remembers which pane of a session has keyboard focus.
+    ///
+    /// # Arguments
+    /// * `session` - The session.
+    /// * `key` - The pane that took focus.
+    fn pane_focused(&mut self, session: SessionId, key: PaneKey) {
+        if let Some(session) = self.session_mut(session)
+            && session.tree.contains(key)
+        {
+            session.focused = key;
+        }
+    }
+
+    /// Finds a session.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    ///
+    /// # Returns
+    /// The session, if open.
+    fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// Finds a session to change it.
+    ///
+    /// # Arguments
+    /// * `id` - The session.
+    ///
+    /// # Returns
+    /// The session, if open.
+    fn session_mut(&mut self, id: SessionId) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// Returns the visible session.
+    ///
+    /// # Returns
+    /// The active session, if any.
+    fn active_session(&self) -> Option<&Session> {
+        let id = self.active?;
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// Shows a session and gives its focused terminal keyboard focus.
     ///
     /// # Arguments
     /// * `id` - The session to show.
@@ -186,21 +628,166 @@ impl Workspace {
             return;
         };
         self.active = Some(id);
-        session.pane.focus_handle(cx).focus(window, cx);
+        if let Some(pane) = session.focused_pane() {
+            pane.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
-    /// Closes a session, hanging up its shell, and shows a neighbor.
+    /// Splits the focused pane of the visible session, starting the new shell in the same folder.
+    ///
+    /// # Arguments
+    /// * `axis` - `Horizontal` puts the new pane on the right, `Vertical` below.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn split(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        let (id, target, record) = (session.id, session.focused, session.tracker.is_some());
+        let Some(pane) = session.pane(target) else {
+            return;
+        };
+        let pane = pane.read(cx);
+        let roomy = pane.bounds().is_none_or(|bounds| match axis {
+            SplitAxis::Horizontal => f32::from(bounds.size.width) >= MIN_PANE_WIDTH * 2.0,
+            SplitAxis::Vertical => f32::from(bounds.size.height) >= MIN_PANE_HEIGHT * 2.0,
+        });
+        let cwd = pane.cwd();
+        if !roomy {
+            return;
+        }
+        let Some(key) = self
+            .session_mut(id)
+            .and_then(|session| session.tree.split(target, axis))
+        else {
+            return;
+        };
+        let slot = self.make_pane(id, key, cwd, record, window, cx);
+        let focus = slot.view.focus_handle(cx);
+        if let Some(session) = self.session_mut(id) {
+            session.panes.push(slot);
+            session.focused = key;
+        }
+        self.sync_record(id, cx);
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the focused pane; the last pane closes its session, and no session closes the window.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active else {
+            window.remove_window();
+            return;
+        };
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let target = session.focused;
+        match session.tree.close(target) {
+            CloseOutcome::Closed { focus } => {
+                session.panes.retain(|slot| slot.key != target);
+                session.focused = focus;
+                if let Some(pane) = session.pane(focus) {
+                    pane.focus_handle(cx).focus(window, cx);
+                }
+                self.sync_record(id, cx);
+                cx.notify();
+            }
+            CloseOutcome::Last => self.close_session(id, window, cx),
+            CloseOutcome::Missing => {}
+        }
+    }
+
+    /// Moves keyboard focus to the pane next to the focused one.
+    ///
+    /// # Arguments
+    /// * `direction` - Where to look.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn select_pane(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        let Some(pane) = session
+            .tree
+            .neighbor(session.focused, direction)
+            .and_then(|key| session.pane(key))
+        else {
+            return;
+        };
+        pane.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Moves a split divider of the visible session while it is dragged.
+    ///
+    /// # Arguments
+    /// * `path` - The branches from the root to the split.
+    /// * `axis` - The split axis.
+    /// * `event` - The drag move event, with the split's bounds.
+    /// * `cx` - The view's context.
+    fn drag_divider(
+        &mut self,
+        path: &[Branch],
+        axis: SplitAxis,
+        event: &DragMoveEvent<ResizeDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        if event.drag(cx).id != split_drag_id(path) {
+            return;
+        }
+        let bounds = event.bounds;
+        let position = event.event.position;
+        let (offset, length, minimum) = match axis {
+            SplitAxis::Horizontal => (
+                position.x - bounds.left(),
+                bounds.size.width,
+                MIN_PANE_WIDTH,
+            ),
+            SplitAxis::Vertical => (
+                position.y - bounds.top(),
+                bounds.size.height,
+                MIN_PANE_HEIGHT,
+            ),
+        };
+        let length = f32::from(length);
+        if length <= 0.0 {
+            return;
+        }
+        let Some(id) = self.active else {
+            return;
+        };
+        if let Some(session) = self.session_mut(id)
+            && session
+                .tree
+                .set_ratio(path, f32::from(offset) / length, minimum / length)
+        {
+            self.schedule_layout_save(id, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes a session, hanging up its shells, and shows a neighbor.
     ///
     /// # Arguments
     /// * `id` - The session to close.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     fn close_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_record(id, cx);
         let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
             return;
         };
-        self.sessions.remove(index);
+        let session = self.sessions.remove(index);
+        if let (Some(tracker), Some(recorder)) = (&session.tracker, cx.try_global::<Recorder>()) {
+            let uid = tracker.uid();
+            recorder.write(move |library| library.set_state(&uid, SessionState::Closed, now_ms()));
+            self.reload_history(cx);
+        }
         if self.active == Some(id) {
             self.active = None;
             let neighbor = self
@@ -228,16 +815,12 @@ impl Workspace {
         }
     }
 
-    /// Returns the pane of the visible session.
+    /// Returns the focused pane of the visible session.
     ///
     /// # Returns
-    /// The active pane, if a session is open.
+    /// The pane, if a session is open.
     fn active_pane(&self) -> Option<&Entity<TerminalPane>> {
-        let id = self.active?;
-        self.sessions
-            .iter()
-            .find(|session| session.id == id)
-            .map(|session| &session.pane)
+        self.active_session().and_then(Session::focused_pane)
     }
 
     /// Holds terminal resizes while the sidebar animates, then applies the final size.
@@ -246,64 +829,10 @@ impl Workspace {
     /// * `frozen` - True while the animation runs.
     /// * `cx` - The view's context.
     fn freeze_resizes(&self, frozen: bool, cx: &mut Context<Self>) {
-        for session in &self.sessions {
-            session
-                .pane
+        for slot in self.sessions.iter().flat_map(|session| &session.panes) {
+            slot.view
                 .update(cx, |pane, cx| pane.set_resize_frozen(frozen, cx));
         }
-    }
-
-    /// Renders the open sessions as list rows.
-    ///
-    /// # Arguments
-    /// * `cx` - The view's context.
-    ///
-    /// # Returns
-    /// The session list.
-    fn render_sessions(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let close_label = cx.tr(Text::CloseSession);
-        let rows: Vec<AnyElement> = self
-            .sessions
-            .iter()
-            .map(|session| {
-                let pane = session.pane.read(cx);
-                let status = match pane.status() {
-                    PaneStatus::Starting | PaneStatus::Running => Status::Running,
-                    PaneStatus::Exited(0) => Status::Stopped,
-                    PaneStatus::Exited(_) | PaneStatus::Failed => Status::Failed,
-                };
-                let id = session.id;
-                ListRow::new(("session", id.0), pane.title())
-                    .icon(Icon::Terminal)
-                    .selected(self.active == Some(id))
-                    .trailing(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(spacing::S6))
-                            .child(StatusDot::new(status))
-                            .child(
-                                IconButton::new(("close-session", id.0), Icon::Close, close_label)
-                                    .size(ButtonSize::Small)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_session(id, window, cx);
-                                    })),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)))
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .id("session-list")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(spacing::S2))
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
     }
 
     /// Opens or closes the sidebar with the slow motion step.
@@ -352,7 +881,7 @@ impl Workspace {
     /// * `cx` - The view's context.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab {
-            SidebarTab::Sessions => self.new_session(window, cx),
+            SidebarTab::Sessions => self.new_session(false, window, cx),
             _ => self.coming_soon(cx),
         }
     }
@@ -452,9 +981,32 @@ impl Workspace {
                             .child(cx.tr(self.tab.label())),
                     )
                     .child(
-                        IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing::S2))
+                            .when(self.tab == SidebarTab::Sessions, |el| {
+                                el.child(
+                                    IconButton::new(
+                                        "sidebar-new-menu",
+                                        Icon::ChevronDown,
+                                        cx.tr(Text::NewSessionOptions),
+                                    )
+                                    .size(ButtonSize::Small)
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.open_add_menu(window.mouse_position(), cx)
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
+                                    .size(ButtonSize::Small)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -464,7 +1016,9 @@ impl Workspace {
                     .child(self.search.clone()),
             )
             .child(
-                if self.tab == SidebarTab::Sessions && !self.sessions.is_empty() {
+                if self.tab == SidebarTab::Sessions
+                    && (!self.sessions.is_empty() || self.history.has_closed())
+                {
                     self.render_sessions(cx)
                 } else {
                     div()
@@ -513,6 +1067,118 @@ impl Workspace {
                 .into_any_element()
         } else {
             outer.w(width).into_any_element()
+        }
+    }
+
+    /// Renders the pane tree of the visible session.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The panes and their dividers, or `None` when no session is open.
+    fn render_tree(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.active_session()?;
+        let root = session.tree.root().clone();
+        let panes: Vec<(PaneKey, Entity<TerminalPane>)> = session
+            .panes
+            .iter()
+            .map(|slot| (slot.key, slot.view.clone()))
+            .collect();
+        let focused = (!session.tree.is_single()).then_some(session.focused);
+        let mut path = Vec::new();
+        Some(self.render_node(&root, &mut path, &panes, focused, cx))
+    }
+
+    /// Renders one node of a pane tree.
+    ///
+    /// # Arguments
+    /// * `node` - The node.
+    /// * `path` - The branches from the root to this node.
+    /// * `panes` - The views of the session's panes.
+    /// * `focused` - The focused pane when several are shown; the others are dimmed.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The pane, or the split with its divider.
+    fn render_node(
+        &mut self,
+        node: &PaneNode,
+        path: &mut Vec<Branch>,
+        panes: &[(PaneKey, Entity<TerminalPane>)],
+        focused: Option<PaneKey>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (axis, ratio, first, second) = match node {
+            PaneNode::Leaf(key) => {
+                let scrim = cx.theme().background.with_alpha(INACTIVE_SCRIM).hsla();
+                let dimmed = focused.is_some_and(|focused| focused != *key);
+                let view = panes
+                    .iter()
+                    .find(|(leaf, _)| leaf == key)
+                    .map(|(_, view)| view.clone());
+                return div()
+                    .relative()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(view)
+                    .when(dimmed, |el| {
+                        el.child(div().absolute().top_0().left_0().size_full().bg(scrim))
+                    })
+                    .into_any_element();
+            }
+            PaneNode::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => (*axis, *ratio, first, second),
+        };
+        path.push(Branch::First);
+        let first = self.render_node(first, path, panes, focused, cx);
+        path.pop();
+        path.push(Branch::Second);
+        let second = self.render_node(second, path, panes, focused, cx);
+        path.pop();
+        let owned_path = path.clone();
+        let id = split_drag_id(path);
+        let container = div()
+            .id(id.clone())
+            .flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .on_drag_move(cx.listener(move |this, event, _, cx| {
+                this.drag_divider(&owned_path, axis, event, cx)
+            }));
+        match axis {
+            SplitAxis::Horizontal => container
+                .flex_row()
+                .child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .min_w_0()
+                        .w(relative(ratio))
+                        .child(first),
+                )
+                .child(ResizeHandle::new(id, Axis::Horizontal))
+                .child(div().flex_1().h_full().min_w_0().child(second))
+                .into_any_element(),
+            SplitAxis::Vertical => container
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .min_h_0()
+                        .h(relative(ratio))
+                        .child(first),
+                )
+                .child(ResizeHandle::new(id, Axis::Vertical))
+                .child(div().flex_1().w_full().min_h_0().child(second))
+                .into_any_element(),
         }
     }
 
@@ -569,8 +1235,8 @@ impl Workspace {
                     )
                     .when(collapsed, |el| el.child(div().w(px(size::CONTROL_SM)))),
             )
-            .child(match pane {
-                Some(pane) => div().flex_1().min_h_0().child(pane).into_any_element(),
+            .child(match self.render_tree(cx) {
+                Some(tree) => div().flex_1().min_h_0().child(tree).into_any_element(),
                 None => div()
                     .flex_1()
                     .flex()
@@ -586,9 +1252,9 @@ impl Workspace {
                             Button::new("pane-new-session", cx.tr(Text::NewSession))
                                 .variant(ButtonVariant::Primary)
                                 .icon(Icon::Plus)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.new_session(window, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_session(false, window, cx)
+                                })),
                         ),
                     )
                     .into_any_element(),
@@ -619,10 +1285,35 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowAlias, _, cx| this.show_tab(SidebarTab::Alias, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewSession, window, cx| this.new_session(false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewIncognitoSession, window, cx| {
+                this.new_session(true, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &CloseSession, window, cx| this.close_active(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| this.close_pane(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split(SplitAxis::Horizontal, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split(SplitAxis::Vertical, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectPaneLeft, window, cx| {
+                this.select_pane(Direction::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectPaneRight, window, cx| {
+                this.select_pane(Direction::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectPaneAbove, window, cx| {
+                this.select_pane(Direction::Up, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectPaneBelow, window, cx| {
+                this.select_pane(Direction::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ResetAllData, window, cx| this.ask_reset(window, cx)))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_drag_move(cx.listener(Self::on_resize))
@@ -645,6 +1336,19 @@ impl Render for Workspace {
                 )
             })
             .child(self.render_pane(cx))
+            .children(self.render_overlays(cx))
             .child(self.toasts.clone())
     }
+}
+
+/// Draws an id for a new recorded session when the store runs.
+///
+/// # Arguments
+/// * `cx` - Application context.
+///
+/// # Returns
+/// The id, or `None` without a store or a random source.
+fn recording_uid(cx: &App) -> Option<SessionUid> {
+    cx.try_global::<Recorder>()?;
+    new_uid().ok()
 }

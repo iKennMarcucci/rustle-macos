@@ -98,3 +98,26 @@ fn encoding_is_far_smaller_than_cells() {
     let bytes = encode_block(&block);
     assert!(bytes.len() < 2_000 * 48, "{} bytes", bytes.len());
 }
+
+#[test]
+fn masking_keeps_styles_and_drops_touched_links() {
+    let mut block = rich();
+    let line = &mut block.lines[2];
+    let text = line.text().to_string();
+    let wide = text.find('中').unwrap();
+    assert!(line.mask(wide..wide + '中'.len_utf8() + '文'.len_utf8()));
+    assert!(line.text().contains("**"));
+    assert!(!line.text().contains('中'));
+    assert_eq!(line.text().chars().count(), text.chars().count());
+    assert_eq!(line.hyperlinks(), vec!["https://example.com/ñ"]);
+    assert!(line.mask(0..1));
+    assert!(line.hyperlinks().is_empty());
+    assert!(line.text().starts_with('*'));
+    assert!(!line.mask(line.text().len()..line.text().len() + 4));
+    let mut other = rich();
+    other.lines[2].retain_hyperlinks(|target| !target.contains("example"));
+    assert_eq!(other.lines[2].hyperlink_at(1), None);
+    let bytes = encode_block(&block);
+    assert_eq!(decode_block(&bytes).unwrap(), block);
+    assert_eq!(block.lines[2].visual_rows(80), 1);
+}

@@ -80,6 +80,7 @@ pub(crate) struct BlockEngine {
     next_id: u64,
     revision: u64,
     limits: Limits,
+    restored: u64,
 }
 
 type Parser = Processor<StdSyncHandler>;
@@ -104,6 +105,7 @@ impl BlockEngine {
             next_id: 1,
             revision: 0,
             limits,
+            restored: 0,
         }
     }
 
@@ -267,6 +269,38 @@ impl BlockEngine {
             block.info.exit = Some(code);
             self.revision += 1;
         }
+    }
+
+    /// Shows blocks from an earlier session above everything this engine records.
+    ///
+    /// # Arguments
+    /// * `blocks` - The earlier blocks, oldest first; they get fresh ids.
+    ///
+    /// # Returns
+    /// False, and nothing changes, once a block has started or finished.
+    pub fn restore(&mut self, blocks: Vec<Block>) -> bool {
+        if !self.blocks.is_empty() || self.running.is_some() {
+            return false;
+        }
+        for mut block in blocks {
+            block.info.id = BlockId(self.next_id);
+            self.next_id += 1;
+            self.blocks.push(block);
+        }
+        self.restored = self.next_id - 1;
+        self.revision += 1;
+        true
+    }
+
+    /// Tells whether a block came from an earlier session.
+    ///
+    /// # Arguments
+    /// * `id` - The block.
+    ///
+    /// # Returns
+    /// True for restored blocks.
+    pub fn is_restored(&self, id: BlockId) -> bool {
+        id.0 <= self.restored
     }
 
     /// Removes finished blocks, keeping the running one.

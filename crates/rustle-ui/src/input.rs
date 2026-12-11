@@ -141,6 +141,17 @@ impl TextInput {
         self.changed(cx);
     }
 
+    /// Replaces the content and selects all of it.
+    ///
+    /// # Arguments
+    /// * `text` - The new text.
+    /// * `cx` - The input's context.
+    pub fn set_text_selected(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.edit.set_text(text);
+        self.edit.select_all();
+        self.changed(cx);
+    }
+
     /// Replaces the placeholder.
     ///
     /// # Arguments

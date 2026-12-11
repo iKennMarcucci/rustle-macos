@@ -88,6 +88,8 @@ pub enum Text {
     AliasEmptyTitle,
     AliasEmptyBody,
     NewSession,
+    NewIncognitoSession,
+    HistoryUnavailable,
     NewJob,
     NewHost,
     NewAlias,
@@ -176,6 +178,39 @@ pub enum Text {
     MenuTerminal,
     SearchHistory,
     NoMatches,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    SelectPaneLeft,
+    SelectPaneRight,
+    SelectPaneAbove,
+    SelectPaneBelow,
+    OpenSessions,
+    SessionHistory,
+    Pin,
+    Unpin,
+    Pinned,
+    Incognito,
+    IncognitoOn,
+    IncognitoOff,
+    IncognitoTitle,
+    IncognitoBody,
+    TurnOn,
+    SessionOptions,
+    DeleteAll,
+    DeleteSessionTitle,
+    DeleteSessionBody,
+    DeleteAllTitle,
+    DeleteFailed,
+    StorageUsed,
+    NewSessionOptions,
+    OpenSession,
+    OpenFailed,
+    ResetAllData,
+    ResetTitle,
+    ResetBody,
+    ResetConfirm,
+    NothingToRemove,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -216,12 +251,14 @@ fn english(key: Text) -> &'static str {
         Text::AliasEmptyTitle => "No aliases yet",
         Text::AliasEmptyBody => "Create shortcuts for long commands.",
         Text::NewSession => "New session",
+        Text::NewIncognitoSession => "New Incognito Session",
+        Text::HistoryUnavailable => "Session history is unavailable, so sessions won't be saved",
         Text::NewJob => "New job",
         Text::NewHost => "New host",
         Text::NewAlias => "New alias",
         Text::Search => "Search",
         Text::PaneWelcomeTitle => "Welcome to Rustle",
-        Text::PaneWelcomeBody => "The terminal arrives in the next phase.",
+        Text::PaneWelcomeBody => "Open a session to start working.",
         Text::ToggleSidebar => "Toggle Sidebar",
         Text::MenuApp => "Rustle",
         Text::MenuFile => "File",
@@ -304,6 +341,45 @@ fn english(key: Text) -> &'static str {
         Text::MenuTerminal => "Terminal",
         Text::SearchHistory => "Search history",
         Text::NoMatches => "No matches",
+        Text::SplitRight => "Split Right",
+        Text::SplitDown => "Split Down",
+        Text::ClosePane => "Close Pane",
+        Text::SelectPaneLeft => "Select Pane on the Left",
+        Text::SelectPaneRight => "Select Pane on the Right",
+        Text::SelectPaneAbove => "Select Pane Above",
+        Text::SelectPaneBelow => "Select Pane Below",
+        Text::OpenSessions => "Open",
+        Text::SessionHistory => "History",
+        Text::Pin => "Pin",
+        Text::Unpin => "Unpin",
+        Text::Pinned => "Pinned",
+        Text::Incognito => "Incognito",
+        Text::IncognitoOn => "Turn On Incognito",
+        Text::IncognitoOff => "Turn Off Incognito",
+        Text::IncognitoTitle => "Turn on incognito?",
+        Text::IncognitoBody => {
+            "Rustle deletes what it saved for this session and stops saving it. macOS may keep local Time Machine snapshots for up to about 24 hours."
+        }
+        Text::TurnOn => "Turn On",
+        Text::SessionOptions => "Session Options",
+        Text::DeleteAll => "Delete All…",
+        Text::DeleteSessionTitle => "Delete this session?",
+        Text::DeleteSessionBody => {
+            "Rustle removes its commands and output from this Mac. macOS may keep local Time Machine snapshots for up to about 24 hours."
+        }
+        Text::DeleteAllTitle => "Delete all history?",
+        Text::DeleteFailed => "Rustle could not delete everything; try again",
+        Text::StorageUsed => "Storage",
+        Text::NewSessionOptions => "New Session Options",
+        Text::OpenSession => "Open",
+        Text::OpenFailed => "Rustle could not open this session",
+        Text::ResetAllData => "Reset and Remove All Data…",
+        Text::ResetTitle => "Remove all of Rustle's data?",
+        Text::ResetBody => {
+            "Rustle closes every session, removes its session history, settings and logs from this Mac, and quits. macOS may keep local Time Machine snapshots for up to about 24 hours."
+        }
+        Text::ResetConfirm => "Remove and Quit",
+        Text::NothingToRemove => "Nothing to remove",
     }
 }
 
@@ -330,12 +406,16 @@ fn spanish(key: Text) -> &'static str {
         Text::AliasEmptyTitle => "Aún no hay alias",
         Text::AliasEmptyBody => "Crea atajos para comandos largos.",
         Text::NewSession => "Nueva sesión",
+        Text::NewIncognitoSession => "Nueva sesión incógnito",
+        Text::HistoryUnavailable => {
+            "El historial de sesiones no está disponible, así que las sesiones no se guardarán"
+        }
         Text::NewJob => "Nueva tarea",
         Text::NewHost => "Nuevo host",
         Text::NewAlias => "Nuevo alias",
         Text::Search => "Buscar",
         Text::PaneWelcomeTitle => "Te damos la bienvenida a Rustle",
-        Text::PaneWelcomeBody => "La terminal llega en la próxima fase.",
+        Text::PaneWelcomeBody => "Abre una sesión para empezar a trabajar.",
         Text::ToggleSidebar => "Mostrar u ocultar barra lateral",
         Text::MenuApp => "Rustle",
         Text::MenuFile => "Archivo",
@@ -418,6 +498,45 @@ fn spanish(key: Text) -> &'static str {
         Text::MenuTerminal => "Terminal",
         Text::SearchHistory => "Buscar en el historial",
         Text::NoMatches => "Sin resultados",
+        Text::SplitRight => "Dividir a la derecha",
+        Text::SplitDown => "Dividir hacia abajo",
+        Text::ClosePane => "Cerrar panel",
+        Text::SelectPaneLeft => "Seleccionar panel de la izquierda",
+        Text::SelectPaneRight => "Seleccionar panel de la derecha",
+        Text::SelectPaneAbove => "Seleccionar panel de arriba",
+        Text::SelectPaneBelow => "Seleccionar panel de abajo",
+        Text::OpenSessions => "Abiertas",
+        Text::SessionHistory => "Historial",
+        Text::Pin => "Fijar",
+        Text::Unpin => "Desfijar",
+        Text::Pinned => "Fijada",
+        Text::Incognito => "Incógnito",
+        Text::IncognitoOn => "Activar incógnito",
+        Text::IncognitoOff => "Desactivar incógnito",
+        Text::IncognitoTitle => "¿Activar incógnito?",
+        Text::IncognitoBody => {
+            "Rustle borra lo que guardó de esta sesión y deja de guardarla. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
+        }
+        Text::TurnOn => "Activar",
+        Text::SessionOptions => "Opciones de la sesión",
+        Text::DeleteAll => "Borrar todo…",
+        Text::DeleteSessionTitle => "¿Borrar esta sesión?",
+        Text::DeleteSessionBody => {
+            "Rustle borra de este Mac sus comandos y su salida. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
+        }
+        Text::DeleteAllTitle => "¿Borrar todo el historial?",
+        Text::DeleteFailed => "Rustle no pudo borrarlo todo; inténtalo de nuevo",
+        Text::StorageUsed => "Almacenamiento",
+        Text::NewSessionOptions => "Opciones de nueva sesión",
+        Text::OpenSession => "Abrir",
+        Text::OpenFailed => "Rustle no pudo abrir esta sesión",
+        Text::ResetAllData => "Restablecer y borrar todos los datos…",
+        Text::ResetTitle => "¿Borrar todos los datos de Rustle?",
+        Text::ResetBody => {
+            "Rustle cierra todas las sesiones, borra de este Mac su historial de sesiones, sus ajustes y sus registros, y se cierra. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
+        }
+        Text::ResetConfirm => "Borrar y salir",
+        Text::NothingToRemove => "No hay nada que borrar",
     }
 }
 

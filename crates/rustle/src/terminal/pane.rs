@@ -1,6 +1,6 @@
 use std::fs;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -18,13 +18,14 @@ use rustle_core::theme::Theme;
 use rustle_editor::{Motion, byte_to_utf16, utf16_to_byte, width};
 use rustle_macos::MacSystemPreferences;
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, user_shell};
+use rustle_session::recordable;
 use rustle_shell::{
     CommandIndex, Delivery, LaunchRequest, ShellKind, ShellMetadata, deliver, launch, run_file,
     sanitize,
 };
 use rustle_term::{
-    BlockId, GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent, Palette,
-    Phase, ScrollTarget, SelectionKind, SharedTerminal, Side, Terminal, TerminalEvent,
+    Block, BlockId, GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent,
+    Palette, Phase, ScrollTarget, SelectionKind, SharedTerminal, Side, Terminal, TerminalEvent,
     ViewportPoint, encode_alternate_scroll, encode_mouse,
 };
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant};
@@ -88,6 +89,8 @@ pub enum PaneStatus {
 pub enum PaneEvent {
     TitleChanged,
     StatusChanged,
+    Focused,
+    BlocksFinished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +149,11 @@ pub struct TerminalPane {
     search_above: bool,
     search_anchor: Option<Point<Pixels>>,
     command: CommandLine,
+    start_cwd: Option<PathBuf>,
+    recording: bool,
+    recorded_through: u64,
+    finished: Vec<(Block, Option<String>)>,
+    restored: Option<Vec<Block>>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -156,6 +164,17 @@ impl Focusable for TerminalPane {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Returns the id of the newest finished block.
+///
+/// # Arguments
+/// * `terminal` - The terminal.
+///
+/// # Returns
+/// The id, or 0 before any block finished.
+fn last_block_id(terminal: &Terminal) -> u64 {
+    terminal.blocks().last().map_or(0, |block| block.info.id.0)
 }
 
 /// Builds the terminal palette from the UI theme.
@@ -230,12 +249,13 @@ impl TerminalPane {
     /// Creates a pane; the shell starts once the first layout gives it a size.
     ///
     /// # Arguments
+    /// * `cwd` - The folder the shell starts in; home when absent or gone.
     /// * `window` - The window hosting the pane.
     /// * `cx` - The pane's context.
     ///
     /// # Returns
     /// The pane.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let terminal = SharedTerminal::new(Terminal::new(
             INITIAL_GRID,
@@ -254,6 +274,7 @@ impl TerminalPane {
             }),
             cx.on_focus_in(&focus, window, |this, window, cx| {
                 this.focus_changed(window.is_window_active(), cx);
+                cx.emit(PaneEvent::Focused);
             }),
             cx.on_focus_out(&focus, window, |this, _, _, cx| {
                 this.focus_changed(false, cx)
@@ -292,11 +313,98 @@ impl TerminalPane {
             search_above: true,
             search_anchor: None,
             command: CommandLine::new(ShellKind::Other),
+            start_cwd: cwd,
+            recording: false,
+            recorded_through: 0,
+            finished: Vec::new(),
+            restored: None,
             io: None,
             _subscriptions: subscriptions,
         };
         pane.arm_stats_refresh(cx);
         pane
+    }
+
+    /// Returns the folder the shell is in, as last reported, or the folder it started in.
+    ///
+    /// # Returns
+    /// The path, or `None` before the shell reports one for a pane started at home.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        let reported = self.terminal.lock().cwd().to_string();
+        if reported.is_empty() {
+            self.start_cwd.clone()
+        } else {
+            Some(PathBuf::from(reported))
+        }
+    }
+
+    /// Returns the name of the shell the pane runs.
+    ///
+    /// # Returns
+    /// The shell's file name, such as `zsh`.
+    pub fn shell(&self) -> &str {
+        &self.shell
+    }
+
+    /// Starts or stops handing finished blocks over for recording; blocks already shown are skipped.
+    ///
+    /// # Arguments
+    /// * `recording` - True to collect blocks that finish from now on.
+    pub fn set_recording(&mut self, recording: bool) {
+        self.recording = recording;
+        self.finished.clear();
+        self.recorded_through = last_block_id(&self.terminal.lock());
+    }
+
+    /// Shows a stored session's blocks above the new shell and offers its commands in the editor history.
+    ///
+    /// # Arguments
+    /// * `blocks` - The pane's stored blocks, oldest first, shown read-only once the shell starts.
+    /// * `history` - The session's commands, oldest first, put above the shell's saved history.
+    pub fn restore(&mut self, blocks: Vec<Block>, history: Vec<String>) {
+        self.restored = (!blocks.is_empty()).then_some(blocks);
+        self.command.seed(history);
+    }
+
+    /// Takes the blocks that finished since the last call, for recording.
+    ///
+    /// # Returns
+    /// Each block, cut to its last lines, with its folder's git branch when known.
+    pub fn take_finished(&mut self) -> Vec<(Block, Option<String>)> {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// Collects blocks that finished since the last check while recording.
+    ///
+    /// # Arguments
+    /// * `terminal` - The locked terminal.
+    ///
+    /// # Returns
+    /// True when new blocks were collected.
+    fn collect_finished(&mut self, terminal: &Terminal) -> bool {
+        let through = self.recorded_through;
+        self.recorded_through = through.max(last_block_id(terminal));
+        if !self.recording {
+            return false;
+        }
+        let before = self.finished.len();
+        for block in terminal
+            .blocks()
+            .iter()
+            .filter(|block| block.info.id.0 > through)
+        {
+            let branch = self.view.known_branch(&block.info.cwd);
+            self.finished.push((recordable(block), branch));
+        }
+        self.finished.len() > before
+    }
+
+    /// Returns where the pane was last laid out.
+    ///
+    /// # Returns
+    /// The bounds in window coordinates, or `None` before the first layout.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.map(|layout| layout.bounds)
     }
 
     /// Returns the title for the session list and the titlebar.
@@ -571,12 +679,19 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn spawn(&mut self, size: GridSize, cx: &mut Context<Self>) {
         let shell = user_shell();
+        let cwd = self
+            .start_cwd
+            .clone()
+            .filter(|folder| folder.is_dir())
+            .unwrap_or_else(home_dir);
+        let mut env = session_env();
+        env.push(("PWD".to_string(), cwd.to_string_lossy().into_owned()));
         let mut spec = SpawnSpec {
             argv0: Some(login_argv0(&shell)),
             program: shell,
             args: Vec::new(),
-            cwd: home_dir(),
-            env: session_env(),
+            cwd,
+            env,
             env_remove: REMOVED_ENV.iter().map(|name| name.to_string()).collect(),
             size: pty_size(size),
         };
@@ -661,6 +776,10 @@ impl TerminalPane {
             let mut terminal = self.terminal.lock();
             terminal.set_marker_nonce(&nonce);
             terminal.start_shell_blocks();
+            if let Some(blocks) = self.restored.take() {
+                terminal.restore_blocks(blocks);
+                self.recorded_through = last_block_id(&terminal);
+            }
         }
     }
 
@@ -687,15 +806,21 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn sync_terminal(&mut self, cx: &mut Context<Self>) {
-        let (events, dirty, deadline, markers) = {
-            let mut terminal = self.terminal.lock();
+        let terminal = self.terminal.clone();
+        let (events, dirty, deadline, markers, finished) = {
+            let mut terminal = terminal.lock();
+            let finished = self.collect_finished(&terminal);
             (
                 terminal.take_events(),
                 terminal.take_dirty(),
                 terminal.sync_deadline(),
                 terminal.take_markers(),
+                finished,
             )
         };
+        if finished {
+            cx.emit(PaneEvent::BlocksFinished);
+        }
         self.on_markers(markers, cx);
         for event in events {
             match event {
@@ -1426,8 +1551,10 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn restart(&mut self, cx: &mut Context<Self>) {
         let size = self.resize.applied.unwrap_or(INITIAL_GRID);
+        self.start_cwd = self.cwd();
         self.terminal =
             SharedTerminal::new(Terminal::new(size, palette(cx.theme()), HISTORY_LINES));
+        self.recorded_through = 0;
         self.pty = None;
         self.io = None;
         self.title = None;

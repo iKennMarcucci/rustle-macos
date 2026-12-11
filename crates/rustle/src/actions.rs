@@ -20,6 +20,14 @@ actions!(
         ShowControl,
         ShowAlias,
         NewSession,
+        NewIncognitoSession,
+        ClosePane,
+        SplitRight,
+        SplitDown,
+        SelectPaneLeft,
+        SelectPaneRight,
+        SelectPaneAbove,
+        SelectPaneBelow,
         UseSystemAppearance,
         UseDarkAppearance,
         UseLightAppearance,
@@ -28,6 +36,7 @@ actions!(
         UseSpanish,
         ToggleClickSound,
         OpenGallery,
+        ResetAllData,
     ]
 );
 
@@ -57,7 +66,13 @@ pub fn register(cx: &mut App) {
     cx.on_action(|_: &OpenGallery, cx: &mut App| gallery::open(cx));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseSession, None),
+        KeyBinding::new("cmd-w", ClosePane, None),
+        KeyBinding::new("cmd-d", SplitRight, None),
+        KeyBinding::new("cmd-shift-d", SplitDown, None),
+        KeyBinding::new("alt-cmd-left", SelectPaneLeft, None),
+        KeyBinding::new("alt-cmd-right", SelectPaneRight, None),
+        KeyBinding::new("alt-cmd-up", SelectPaneAbove, None),
+        KeyBinding::new("alt-cmd-down", SelectPaneBelow, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
@@ -66,6 +81,7 @@ pub fn register(cx: &mut App) {
         KeyBinding::new("cmd-3", ShowControl, None),
         KeyBinding::new("cmd-4", ShowAlias, None),
         KeyBinding::new("cmd-t", NewSession, None),
+        KeyBinding::new("cmd-shift-n", NewIncognitoSession, None),
     ]);
     rebuild_menus(cx);
 }
@@ -102,11 +118,18 @@ pub fn rebuild_menus(cx: &mut App) {
         Menu::new(cx.tr(Text::MenuApp)).items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::ResetAllData), ResetAllData),
+            MenuItem::separator(),
             MenuItem::action(cx.tr(Text::Quit), Quit),
         ]),
         Menu::new(cx.tr(Text::MenuFile)).items([
             MenuItem::action(cx.tr(Text::NewSession), NewSession),
+            MenuItem::action(cx.tr(Text::NewIncognitoSession), NewIncognitoSession),
             MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::SplitRight), SplitRight),
+            MenuItem::action(cx.tr(Text::SplitDown), SplitDown),
+            MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::ClosePane), ClosePane),
             MenuItem::action(cx.tr(Text::CloseSession), CloseSession),
             MenuItem::action(cx.tr(Text::CloseWindow), CloseWindow),
         ]),
@@ -158,8 +181,14 @@ pub fn rebuild_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(cx.tr(Text::ComponentGallery), OpenGallery),
         ]),
-        Menu::new(cx.tr(Text::MenuWindow))
-            .items([MenuItem::action(cx.tr(Text::Minimize), Minimize)]),
+        Menu::new(cx.tr(Text::MenuWindow)).items([
+            MenuItem::action(cx.tr(Text::Minimize), Minimize),
+            MenuItem::separator(),
+            MenuItem::action(cx.tr(Text::SelectPaneLeft), SelectPaneLeft),
+            MenuItem::action(cx.tr(Text::SelectPaneRight), SelectPaneRight),
+            MenuItem::action(cx.tr(Text::SelectPaneAbove), SelectPaneAbove),
+            MenuItem::action(cx.tr(Text::SelectPaneBelow), SelectPaneBelow),
+        ]),
     ];
     cx.set_menus(menus);
 }

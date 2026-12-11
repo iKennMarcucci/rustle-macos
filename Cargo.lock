@@ -3940,7 +3940,9 @@ dependencies = [
  "rustle-editor",
  "rustle-macos",
  "rustle-pty",
+ "rustle-session",
  "rustle-shell",
+ "rustle-store",
  "rustle-term",
  "rustle-ui",
  "unicode-segmentation",
@@ -3991,6 +3993,10 @@ version = "0.0.0"
 [[package]]
 name = "rustle-session"
 version = "0.0.0"
+dependencies = [
+ "rustle-core",
+ "rustle-term",
+]
 
 [[package]]
 name = "rustle-shell"
@@ -4002,6 +4008,11 @@ dependencies = [
 [[package]]
 name = "rustle-store"
 version = "0.0.0"
+dependencies = [
+ "rustle-core",
+ "rustle-session",
+ "rustle-term",
+]
 
 [[package]]
 name = "rustle-term"
