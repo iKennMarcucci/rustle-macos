@@ -3940,6 +3940,7 @@ dependencies = [
  "rustle-editor",
  "rustle-macos",
  "rustle-pty",
+ "rustle-session",
  "rustle-shell",
  "rustle-term",
  "rustle-ui",

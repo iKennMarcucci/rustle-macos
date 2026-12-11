@@ -1,6 +1,6 @@
 use std::fs;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -88,6 +88,7 @@ pub enum PaneStatus {
 pub enum PaneEvent {
     TitleChanged,
     StatusChanged,
+    Focused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +147,7 @@ pub struct TerminalPane {
     search_above: bool,
     search_anchor: Option<Point<Pixels>>,
     command: CommandLine,
+    start_cwd: Option<PathBuf>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -230,12 +232,13 @@ impl TerminalPane {
     /// Creates a pane; the shell starts once the first layout gives it a size.
     ///
     /// # Arguments
+    /// * `cwd` - The folder the shell starts in; home when absent or gone.
     /// * `window` - The window hosting the pane.
     /// * `cx` - The pane's context.
     ///
     /// # Returns
     /// The pane.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let terminal = SharedTerminal::new(Terminal::new(
             INITIAL_GRID,
@@ -254,6 +257,7 @@ impl TerminalPane {
             }),
             cx.on_focus_in(&focus, window, |this, window, cx| {
                 this.focus_changed(window.is_window_active(), cx);
+                cx.emit(PaneEvent::Focused);
             }),
             cx.on_focus_out(&focus, window, |this, _, _, cx| {
                 this.focus_changed(false, cx)
@@ -292,11 +296,33 @@ impl TerminalPane {
             search_above: true,
             search_anchor: None,
             command: CommandLine::new(ShellKind::Other),
+            start_cwd: cwd,
             io: None,
             _subscriptions: subscriptions,
         };
         pane.arm_stats_refresh(cx);
         pane
+    }
+
+    /// Returns the folder the shell is in, as last reported, or the folder it started in.
+    ///
+    /// # Returns
+    /// The path, or `None` before the shell reports one for a pane started at home.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        let reported = self.terminal.lock().cwd().to_string();
+        if reported.is_empty() {
+            self.start_cwd.clone()
+        } else {
+            Some(PathBuf::from(reported))
+        }
+    }
+
+    /// Returns where the pane was last laid out.
+    ///
+    /// # Returns
+    /// The bounds in window coordinates, or `None` before the first layout.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.map(|layout| layout.bounds)
     }
 
     /// Returns the title for the session list and the titlebar.
@@ -571,12 +597,19 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn spawn(&mut self, size: GridSize, cx: &mut Context<Self>) {
         let shell = user_shell();
+        let cwd = self
+            .start_cwd
+            .clone()
+            .filter(|folder| folder.is_dir())
+            .unwrap_or_else(home_dir);
+        let mut env = session_env();
+        env.push(("PWD".to_string(), cwd.to_string_lossy().into_owned()));
         let mut spec = SpawnSpec {
             argv0: Some(login_argv0(&shell)),
             program: shell,
             args: Vec::new(),
-            cwd: home_dir(),
-            env: session_env(),
+            cwd,
+            env,
             env_remove: REMOVED_ENV.iter().map(|name| name.to_string()).collect(),
             size: pty_size(size),
         };
@@ -1426,6 +1459,7 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn restart(&mut self, cx: &mut Context<Self>) {
         let size = self.resize.applied.unwrap_or(INITIAL_GRID);
+        self.start_cwd = self.cwd();
         self.terminal =
             SharedTerminal::new(Terminal::new(size, palette(cx.theme()), HISTORY_LINES));
         self.pty = None;

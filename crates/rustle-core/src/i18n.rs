@@ -176,6 +176,13 @@ pub enum Text {
     MenuTerminal,
     SearchHistory,
     NoMatches,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    SelectPaneLeft,
+    SelectPaneRight,
+    SelectPaneAbove,
+    SelectPaneBelow,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -221,7 +228,7 @@ fn english(key: Text) -> &'static str {
         Text::NewAlias => "New alias",
         Text::Search => "Search",
         Text::PaneWelcomeTitle => "Welcome to Rustle",
-        Text::PaneWelcomeBody => "The terminal arrives in the next phase.",
+        Text::PaneWelcomeBody => "Open a session to start working.",
         Text::ToggleSidebar => "Toggle Sidebar",
         Text::MenuApp => "Rustle",
         Text::MenuFile => "File",
@@ -304,6 +311,13 @@ fn english(key: Text) -> &'static str {
         Text::MenuTerminal => "Terminal",
         Text::SearchHistory => "Search history",
         Text::NoMatches => "No matches",
+        Text::SplitRight => "Split Right",
+        Text::SplitDown => "Split Down",
+        Text::ClosePane => "Close Pane",
+        Text::SelectPaneLeft => "Select Pane on the Left",
+        Text::SelectPaneRight => "Select Pane on the Right",
+        Text::SelectPaneAbove => "Select Pane Above",
+        Text::SelectPaneBelow => "Select Pane Below",
     }
 }
 
@@ -335,7 +349,7 @@ fn spanish(key: Text) -> &'static str {
         Text::NewAlias => "Nuevo alias",
         Text::Search => "Buscar",
         Text::PaneWelcomeTitle => "Te damos la bienvenida a Rustle",
-        Text::PaneWelcomeBody => "La terminal llega en la próxima fase.",
+        Text::PaneWelcomeBody => "Abre una sesión para empezar a trabajar.",
         Text::ToggleSidebar => "Mostrar u ocultar barra lateral",
         Text::MenuApp => "Rustle",
         Text::MenuFile => "Archivo",
@@ -418,6 +432,13 @@ fn spanish(key: Text) -> &'static str {
         Text::MenuTerminal => "Terminal",
         Text::SearchHistory => "Buscar en el historial",
         Text::NoMatches => "Sin resultados",
+        Text::SplitRight => "Dividir a la derecha",
+        Text::SplitDown => "Dividir hacia abajo",
+        Text::ClosePane => "Cerrar panel",
+        Text::SelectPaneLeft => "Seleccionar panel de la izquierda",
+        Text::SelectPaneRight => "Seleccionar panel de la derecha",
+        Text::SelectPaneAbove => "Seleccionar panel de arriba",
+        Text::SelectPaneBelow => "Seleccionar panel de abajo",
     }
 }
 
