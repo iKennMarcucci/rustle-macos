@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
@@ -6,13 +7,26 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side as GridSide};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Handler, Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, StdSyncHandler};
+use rustle_core::color::Rgba;
+use rustle_core::shell::ShellMarker;
 
+use crate::blocks::{Block, BlockEngine, BlockId, BlockInfo, Limits, Phase, UNBOUNDED_HISTORY};
+use crate::frozen::{self, FrozenLine};
 use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
+use crate::markers::MarkerScanner;
 use crate::palette::{ColorResolver, Palette, to_rgb};
-use crate::snapshot::{self, LinkMarks, Snapshot, line_to_viewport, viewport_to_line};
-use crate::utf8::Utf8Carry;
+use crate::snapshot::{
+    self, CursorSnapshot, LinkMarks, Row, Snapshot, line_to_viewport, viewport_to_line,
+};
+use crate::utf8::{self, Utf8Carry};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveExtent {
+    pub history: usize,
+    pub used: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
@@ -91,6 +105,14 @@ pub struct Link {
     pub end: ViewportPoint,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveLink {
+    pub target: String,
+    pub kind: LinkKind,
+    pub start: (usize, u16),
+    pub end: (usize, u16),
+}
+
 #[derive(Clone)]
 struct Listener(Sender<Event>);
 
@@ -105,12 +127,16 @@ pub struct Terminal {
     parser: Processor<StdSyncHandler>,
     events: Receiver<Event>,
     carry: Utf8Carry,
+    scanner: Option<MarkerScanner>,
+    markers: Vec<ShellMarker>,
+    engine: Option<BlockEngine>,
     replies: Vec<u8>,
     notices: Vec<TerminalEvent>,
     size: GridSize,
     palette: Palette,
     dirty: bool,
     links: LinkFinder,
+    live_floor: Option<(BlockId, usize)>,
 }
 
 impl Terminal {
@@ -134,12 +160,16 @@ impl Terminal {
             parser: Processor::new(),
             events,
             carry: Utf8Carry::default(),
+            scanner: None,
+            markers: Vec::new(),
+            engine: None,
             replies: Vec::new(),
             notices: Vec::new(),
             size,
             palette,
             dirty: true,
             links: LinkFinder::default(),
+            live_floor: None,
         }
     }
 
@@ -153,11 +183,356 @@ impl Terminal {
             carry,
             parser,
             term,
+            scanner,
+            markers,
+            engine,
             ..
         } = self;
-        carry.split(bytes, |chunk| parser.advance(term, chunk));
+        carry.split(bytes, |chunk| match engine {
+            Some(engine) => bounded(chunk, engine.limits().chunk, |part| {
+                scan(scanner, part, |piece, marker| {
+                    parser.advance(term, piece);
+                    if let Some(marker) = marker {
+                        engine.apply(&marker, term, parser);
+                        markers.push(marker);
+                    }
+                });
+                engine.spill(term);
+            }),
+            None => scan(scanner, chunk, |piece, marker| {
+                parser.advance(term, piece);
+                markers.extend(marker);
+            }),
+        });
         self.dirty |= self.parser.sync_bytes_count() < bytes.len();
         self.drain_events();
+        self.raise_live_floor();
+    }
+
+    /// Remembers the tallest live region of the running block so it never shrinks while it runs.
+    fn raise_live_floor(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let used = self.used_rows();
+        let floor = self.running_block().map(|(info, _)| match self.live_floor {
+            Some((id, floor)) if id == info.id => (id, floor.max(used)),
+            _ => (info.id, used),
+        });
+        self.live_floor = floor;
+    }
+
+    /// Counts the screen rows down to the cursor or the last written row.
+    ///
+    /// # Returns
+    /// The rows in use.
+    fn used_rows(&self) -> usize {
+        let grid = self.term.grid();
+        let cursor = usize::try_from(grid.cursor.point.line.0).unwrap_or(0) + 1;
+        let written = (0..self.term.screen_lines())
+            .rev()
+            .find(|row| !grid[Line(i32::try_from(*row).unwrap_or(i32::MAX))].is_clear())
+            .map_or(0, |row| row + 1);
+        cursor.max(written)
+    }
+
+    /// Starts recognizing shell integration markers that carry this nonce.
+    ///
+    /// # Arguments
+    /// * `nonce` - The nonce given to the shell; markers with any other nonce are ignored.
+    pub fn set_marker_nonce(&mut self, nonce: &str) {
+        self.scanner = Some(MarkerScanner::new(nonce));
+    }
+
+    /// Splits output into command blocks driven by the shell integration markers.
+    pub fn start_shell_blocks(&mut self) {
+        self.use_engine(BlockEngine::integrated(Limits::DEFAULT));
+    }
+
+    /// Shows the whole output of a program as one block that ends when the program does.
+    ///
+    /// # Arguments
+    /// * `title` - The block header.
+    /// * `cwd` - The program's working directory.
+    pub fn start_process_block(&mut self, title: &str, cwd: &str) {
+        self.use_engine(BlockEngine::process(title, cwd, Limits::DEFAULT));
+    }
+
+    /// Changes how many history lines the live grid holds before moving the oldest ones into blocks.
+    ///
+    /// # Arguments
+    /// * `spill_at` - History size that triggers a move.
+    /// * `keep` - History size left after a move.
+    pub fn set_spill_limits(&mut self, spill_at: usize, keep: usize) {
+        if let Some(engine) = self.engine.as_mut() {
+            let limits = engine.limits();
+            engine.set_limits(Limits {
+                spill_at: spill_at.max(1),
+                keep: keep.min(spill_at.max(1) - 1),
+                ..limits
+            });
+        }
+    }
+
+    /// Installs a block engine; history is never dropped because the engine moves it into blocks.
+    ///
+    /// # Arguments
+    /// * `engine` - The engine.
+    fn use_engine(&mut self, engine: BlockEngine) {
+        self.term.grid_mut().update_history(UNBOUNDED_HISTORY);
+        self.engine = Some(engine);
+        self.dirty = true;
+    }
+
+    /// Returns the block lifecycle phase.
+    ///
+    /// # Returns
+    /// The phase, or `None` for a classic terminal without blocks.
+    pub fn phase(&self) -> Option<Phase> {
+        self.engine.as_ref().map(BlockEngine::phase)
+    }
+
+    /// Returns the finished blocks, oldest first.
+    ///
+    /// # Returns
+    /// The blocks; empty for a classic terminal.
+    pub fn blocks(&self) -> &[Block] {
+        self.engine.as_ref().map_or(&[], BlockEngine::blocks)
+    }
+
+    /// Returns the block whose output is in the live grid.
+    ///
+    /// # Returns
+    /// Its header and the lines already moved out of the grid, or `None`.
+    pub fn running_block(&self) -> Option<(&BlockInfo, &[FrozenLine])> {
+        self.engine.as_ref().and_then(BlockEngine::running)
+    }
+
+    /// Returns the working directory the shell last reported.
+    ///
+    /// # Returns
+    /// The path, empty when unknown.
+    pub fn cwd(&self) -> &str {
+        self.engine.as_ref().map_or("", BlockEngine::cwd)
+    }
+
+    /// Returns a counter that changes whenever blocks are added, removed or finished.
+    ///
+    /// # Returns
+    /// The revision, zero for a classic terminal.
+    pub fn blocks_revision(&self) -> u64 {
+        self.engine.as_ref().map_or(0, BlockEngine::revision)
+    }
+
+    /// Tells whether the shell's line editor owns the live grid.
+    ///
+    /// # Returns
+    /// True while the shell waits at its prompt.
+    pub fn editing(&self) -> bool {
+        self.engine.as_ref().is_some_and(BlockEngine::editing)
+    }
+
+    /// Records the exit status of a program shown as a process block.
+    ///
+    /// # Arguments
+    /// * `code` - The exit status.
+    pub fn process_exited(&mut self, code: i32) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.process_exited(code);
+            self.dirty = true;
+        }
+    }
+
+    /// Returns the live grid's logical lines, history included, for tests and diagnostics.
+    ///
+    /// # Returns
+    /// The text of each logical line, without trailing empty lines.
+    pub fn live_lines(&self) -> Vec<String> {
+        let history = i32::try_from(self.term.grid().history_size()).unwrap_or(i32::MAX);
+        let bottom = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX) - 1;
+        let mut lines = frozen::freeze(&self.term, Line(-history), Line(bottom));
+        frozen::trim_trailing_empty(&mut lines);
+        lines.iter().map(|line| line.text().to_string()).collect()
+    }
+
+    /// Returns the default background and foreground, including program overrides.
+    ///
+    /// # Returns
+    /// Background and foreground colors.
+    pub fn default_colors(&self) -> (Rgba, Rgba) {
+        let resolver = ColorResolver {
+            palette: &self.palette,
+            overrides: self.term.colors(),
+        };
+        (
+            resolver.slot(NamedColor::Background as usize),
+            resolver.slot(NamedColor::Foreground as usize),
+        )
+    }
+
+    /// Measures the part of the live grid worth showing under the blocks.
+    ///
+    /// # Returns
+    /// History lines, and screen rows down to the cursor or the last written row.
+    pub fn live_extent(&self) -> LiveExtent {
+        let floor = match (self.live_floor, self.running_block()) {
+            (Some((id, floor)), Some((info, _)))
+                if id == info.id && !self.term.mode().contains(TermMode::ALT_SCREEN) =>
+            {
+                floor.min(self.term.screen_lines())
+            }
+            _ => 0,
+        };
+        LiveExtent {
+            history: self.term.grid().history_size(),
+            used: self.used_rows().max(floor),
+        }
+    }
+
+    /// Builds paintable rows of the live grid, links underlined.
+    ///
+    /// # Arguments
+    /// * `first` - First row, counted from the oldest history line.
+    /// * `count` - Number of rows.
+    /// * `hovered` - The hovered link, painted in the link color.
+    ///
+    /// # Returns
+    /// The rows that exist and the cursor, with rows counted from `first`.
+    pub fn live_rows(
+        &mut self,
+        first: usize,
+        count: usize,
+        hovered: Option<&LiveLink>,
+    ) -> (Vec<Row>, Option<CursorSnapshot>) {
+        let available =
+            (self.term.grid().history_size() + self.term.screen_lines()).saturating_sub(first);
+        let count = count.min(available);
+        let top = self.live_line(first);
+        let bottom = top + signed(count) - 1;
+        let marks = LinkMarks {
+            visible: self.links.links_between(&self.term, top, bottom),
+            hovered: hovered.map(|link| (self.live_point(link.start), self.live_point(link.end))),
+        };
+        snapshot::build_lines(&self.term, &self.palette, top, count, &marks)
+    }
+
+    /// Finds the link under a cell of the live grid.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    /// * `column` - The column.
+    ///
+    /// # Returns
+    /// The link and its cells, or `None`.
+    pub fn live_link_at(&mut self, index: usize, column: u16) -> Option<LiveLink> {
+        let history = self.term.grid().history_size();
+        if index >= history + self.term.screen_lines() || usize::from(column) >= self.term.columns()
+        {
+            return None;
+        }
+        let point = Point::new(self.live_line(index), Column(usize::from(column)));
+        let link = self.links.link_at(&self.term, point)?;
+        let cell = |point: Point| {
+            (
+                usize::try_from(i64::from(point.line.0) + i64::try_from(history).unwrap_or(0))
+                    .unwrap_or(0),
+                u16::try_from(point.column.0).unwrap_or(u16::MAX),
+            )
+        };
+        Some(LiveLink {
+            target: link.target,
+            kind: link.kind,
+            start: cell(link.start),
+            end: cell(link.end),
+        })
+    }
+
+    /// Converts a live row index to a grid line.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    ///
+    /// # Returns
+    /// The grid line; negative lines are history.
+    fn live_line(&self, index: usize) -> Line {
+        Line(signed(index) - signed(self.term.grid().history_size()))
+    }
+
+    /// Converts a live cell to a grid point.
+    ///
+    /// # Arguments
+    /// * `cell` - Row counted from the oldest history line, and column.
+    ///
+    /// # Returns
+    /// The grid point.
+    fn live_point(&self, cell: (usize, u16)) -> Point {
+        Point::new(self.live_line(cell.0), Column(usize::from(cell.1)))
+    }
+
+    /// Returns the text of some cells of a live row.
+    ///
+    /// # Arguments
+    /// * `index` - The row, counted from the oldest history line.
+    /// * `cells` - The columns to copy.
+    ///
+    /// # Returns
+    /// The text without trailing blanks, and whether the row continues on the next one.
+    pub fn live_text(&self, index: usize, cells: Range<u16>) -> (String, bool) {
+        let history = self.term.grid().history_size();
+        if index >= history + self.term.screen_lines() {
+            return (String::new(), false);
+        }
+        let line = Line(signed(index) - signed(history));
+        let wraps = frozen::wraps(&self.term, line);
+        let end = usize::from(cells.end).min(self.term.columns());
+        if usize::from(cells.start) >= end {
+            return (String::new(), wraps);
+        }
+        let text = self.term.bounds_to_string(
+            Point::new(line, Column(usize::from(cells.start))),
+            Point::new(line, Column(end - 1)),
+        );
+        (text.trim_end().to_string(), wraps)
+    }
+
+    /// Builds paintable rows for wrapped rows of a frozen line.
+    ///
+    /// # Arguments
+    /// * `line` - The frozen line.
+    /// * `columns` - Row width in cells.
+    /// * `rows` - The wrapped rows wanted.
+    /// * `hovered` - Characters of the hovered link.
+    ///
+    /// # Returns
+    /// One row per wanted row, in the current palette.
+    pub fn frozen_rows(
+        &self,
+        line: &FrozenLine,
+        columns: u16,
+        rows: Range<usize>,
+        hovered: Option<Range<usize>>,
+    ) -> Vec<Row> {
+        let resolver = ColorResolver {
+            palette: &self.palette,
+            overrides: self.term.colors(),
+        };
+        snapshot::frozen_rows(line, columns, rows, hovered, &resolver)
+    }
+
+    /// Takes the shell integration markers parsed since the last call.
+    ///
+    /// # Returns
+    /// The markers in stream order.
+    pub fn take_markers(&mut self) -> Vec<ShellMarker> {
+        std::mem::take(&mut self.markers)
+    }
+
+    /// Counts markers rejected for a wrong nonce or a malformed payload.
+    ///
+    /// # Returns
+    /// Zero when markers are not being recognized.
+    pub fn foreign_markers(&self) -> usize {
+        self.scanner.as_ref().map_or(0, MarkerScanner::foreign)
     }
 
     /// Shows a carried partial character as U+FFFD once the PTY reaches end of file.
@@ -169,6 +544,9 @@ impl Terminal {
             );
         }
         self.parser.stop_sync(&mut self.term);
+        if let Some(engine) = self.engine.as_mut() {
+            engine.finish(&mut self.term, &mut self.parser);
+        }
         self.dirty = true;
         self.drain_events();
     }
@@ -256,6 +634,9 @@ impl Terminal {
         if size != self.size {
             self.size = size;
             self.term.resize(size);
+            if let Some(engine) = self.engine.as_mut() {
+                engine.spill(&mut self.term);
+            }
             self.dirty = true;
         }
     }
@@ -491,8 +872,13 @@ impl Terminal {
             .filter(|text| !text.is_empty())
     }
 
-    /// Clears scrollback and screen, keeping the cursor line at the top.
+    /// Clears finished blocks, or scrollback and screen in a classic terminal, keeping the cursor line.
     pub fn clear_buffer(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.clear_blocks(false);
+            self.dirty = true;
+            return;
+        }
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
             let cursor = self.term.grid().cursor.point;
             let above = usize::try_from(cursor.line.0).unwrap_or(0);
@@ -559,6 +945,52 @@ impl Terminal {
             row: u16::try_from(point.line.0).unwrap_or(0),
             column: u16::try_from(point.column.0).unwrap_or(u16::MAX),
         }
+    }
+}
+
+/// Converts a row count to a grid offset.
+///
+/// # Arguments
+/// * `value` - The count.
+///
+/// # Returns
+/// The count as a signed line offset, saturated.
+fn signed(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// Feeds output to a sink in slices no longer than a limit, each ending on a character boundary.
+///
+/// # Arguments
+/// * `bytes` - Output that ends on a character boundary.
+/// * `limit` - Largest slice, at least four bytes.
+/// * `sink` - Receives the slices in order.
+fn bounded(mut bytes: &[u8], limit: usize, mut sink: impl FnMut(&[u8])) {
+    while bytes.len() > limit {
+        let cut = limit - utf8::incomplete_tail(&bytes[..limit]);
+        let (head, rest) = bytes.split_at(cut.max(1));
+        sink(head);
+        bytes = rest;
+    }
+    if !bytes.is_empty() {
+        sink(bytes);
+    }
+}
+
+/// Splits output at shell markers when they are being recognized.
+///
+/// # Arguments
+/// * `scanner` - The marker scanner, if any.
+/// * `bytes` - The output slice.
+/// * `sink` - Receives each piece with the marker that ends it.
+fn scan(
+    scanner: &mut Option<MarkerScanner>,
+    bytes: &[u8],
+    mut sink: impl FnMut(&[u8], Option<ShellMarker>),
+) {
+    match scanner {
+        Some(scanner) => scanner.split(bytes, sink),
+        None => sink(bytes, None),
     }
 }
 

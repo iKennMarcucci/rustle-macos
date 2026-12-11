@@ -171,6 +171,8 @@ pub enum Text {
     SpawnFailed,
     OpenLink,
     CopyLink,
+    CopyCommand,
+    CopyOutput,
     MenuTerminal,
 }
 
@@ -295,6 +297,8 @@ fn english(key: Text) -> &'static str {
         Text::SpawnFailed => "Couldn't start the shell",
         Text::OpenLink => "Open Link",
         Text::CopyLink => "Copy Link",
+        Text::CopyCommand => "Copy Command",
+        Text::CopyOutput => "Copy Output",
         Text::MenuTerminal => "Terminal",
     }
 }
@@ -405,6 +409,8 @@ fn spanish(key: Text) -> &'static str {
         Text::SpawnFailed => "No se pudo iniciar la shell",
         Text::OpenLink => "Abrir enlace",
         Text::CopyLink => "Copiar enlace",
+        Text::CopyCommand => "Copiar comando",
+        Text::CopyOutput => "Copiar salida",
         Text::MenuTerminal => "Terminal",
     }
 }

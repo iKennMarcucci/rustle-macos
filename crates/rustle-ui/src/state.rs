@@ -176,9 +176,10 @@ impl UiExt for App {
 pub fn play_click(cx: &mut App) {
     let state = cx.global_mut::<SoundState>();
     let system_sounds = state.preferences.ui_sounds_enabled();
-    if let (Some(variant), Some(player)) = (state.feedback.next_click(system_sounds), &state.player)
+    if state.feedback.should_click(system_sounds)
+        && let Some(player) = &state.player
     {
-        player.play_click(variant);
+        player.play_click();
     }
 }
 

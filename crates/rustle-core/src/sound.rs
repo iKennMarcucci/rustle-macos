@@ -1,7 +1,6 @@
 use std::f32::consts::PI;
 
 pub const SAMPLE_RATE: u32 = 44_100;
-pub const CLICK_SEMITONES: [f32; 5] = [-2.0, -1.0, 0.0, 1.0, 2.0];
 pub const CLICK_PEAK_DBFS: f32 = -14.0;
 
 const CLICK_LENGTH_S: f32 = 0.040;
@@ -16,37 +15,29 @@ const NOISE_WEIGHT: f32 = 2.5;
 const TONE_WEIGHT: f32 = 0.6;
 const NOISE_SEED: u32 = 0x5EED_C11C;
 
-/// Synthesizes every click variant as in-memory WAV files.
+/// Synthesizes the click as an in-memory WAV file.
 ///
 /// # Returns
-/// One 16-bit mono WAV per entry of `CLICK_SEMITONES`.
-pub fn click_variants() -> Vec<Vec<u8>> {
-    CLICK_SEMITONES
-        .iter()
-        .map(|semitones| encode_wav(&click_samples(*semitones), SAMPLE_RATE))
-        .collect()
+/// A 16-bit mono WAV.
+pub fn click_wav() -> Vec<u8> {
+    encode_wav(&click_samples(), SAMPLE_RATE)
 }
 
-/// Synthesizes one click: a band-passed noise burst plus a decaying sine, peak-normalized.
-///
-/// # Arguments
-/// * `semitones` - Pitch shift applied to the tone and the noise band.
+/// Synthesizes the click: a band-passed noise burst plus a decaying sine, peak-normalized.
 ///
 /// # Returns
 /// Samples in the -1..=1 range at `SAMPLE_RATE`.
-pub fn click_samples(semitones: f32) -> Vec<f32> {
+pub fn click_samples() -> Vec<f32> {
     let rate = SAMPLE_RATE as f32;
-    let ratio = 2.0_f32.powf(semitones / 12.0);
     let length = (CLICK_LENGTH_S * rate) as usize;
     let noise_length = (NOISE_LENGTH_S * rate) as usize;
     let mut noise = NoiseSource::new(NOISE_SEED);
     let mut band = BandPass::new(
-        (BAND_LOW_HZ * BAND_HIGH_HZ).sqrt() * ratio,
-        BAND_LOW_HZ * ratio,
-        BAND_HIGH_HZ * ratio,
+        (BAND_LOW_HZ * BAND_HIGH_HZ).sqrt(),
+        BAND_LOW_HZ,
+        BAND_HIGH_HZ,
         rate,
     );
-    let tone_hz = TONE_HZ * ratio;
     let mut samples: Vec<f32> = (0..length)
         .map(|index| {
             let time = index as f32 / rate;
@@ -55,7 +46,7 @@ pub fn click_samples(semitones: f32) -> Vec<f32> {
             } else {
                 0.0
             };
-            let tone = (2.0 * PI * tone_hz * time).sin() * (-time / TONE_DECAY_S).exp();
+            let tone = (2.0 * PI * TONE_HZ * time).sin() * (-time / TONE_DECAY_S).exp();
             let attack = (time / ATTACK_S).min(1.0);
             attack * (NOISE_WEIGHT * band.process(burst) + TONE_WEIGHT * tone)
         })
@@ -109,7 +100,6 @@ pub fn db_to_gain(db: f32) -> f32 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickFeedback {
     muted: bool,
-    next_variant: usize,
 }
 
 impl Default for ClickFeedback {
@@ -125,12 +115,9 @@ impl ClickFeedback {
     /// * `muted` - Whether the user muted the click in Rustle.
     ///
     /// # Returns
-    /// The policy starting at the first variant.
+    /// The policy.
     pub fn new(muted: bool) -> Self {
-        Self {
-            muted,
-            next_variant: 0,
-        }
+        Self { muted }
     }
 
     /// Tells whether the user muted the click.
@@ -149,20 +136,15 @@ impl ClickFeedback {
         self.muted = muted;
     }
 
-    /// Decides whether a click plays now and which variant, advancing round-robin.
+    /// Decides whether a click plays now.
     ///
     /// # Arguments
     /// * `system_ui_sounds` - Whether macOS "Play user interface sound effects" is on.
     ///
     /// # Returns
-    /// The variant index to play, or `None` when muted.
-    pub fn next_click(&mut self, system_ui_sounds: bool) -> Option<usize> {
-        if self.muted || !system_ui_sounds {
-            return None;
-        }
-        let variant = self.next_variant;
-        self.next_variant = (variant + 1) % CLICK_SEMITONES.len();
-        Some(variant)
+    /// True unless Rustle or macOS muted interface sounds.
+    pub fn should_click(&self, system_ui_sounds: bool) -> bool {
+        !self.muted && system_ui_sounds
     }
 }
 
@@ -301,7 +283,7 @@ mod tests {
 
     #[test]
     fn click_shape_matches_the_recipe() {
-        let samples = click_samples(0.0);
+        let samples = click_samples();
         assert_eq!(samples.len(), 1764);
         let level = 20.0 * peak(&samples).log10();
         assert!((level - CLICK_PEAK_DBFS).abs() < 0.1, "peak {level} dBFS");
@@ -312,11 +294,9 @@ mod tests {
     }
 
     #[test]
-    fn variants_are_distinct_and_deterministic() {
-        let variants = click_variants();
-        assert_eq!(variants.len(), 5);
-        assert_eq!(variants, click_variants());
-        assert_ne!(variants[0], variants[4]);
+    fn click_is_deterministic() {
+        assert_eq!(click_wav(), click_wav());
+        assert_eq!(click_wav().len(), 44 + 2 * click_samples().len());
     }
 
     #[test]
@@ -332,12 +312,11 @@ mod tests {
     }
 
     #[test]
-    fn feedback_round_robin_and_mute() {
+    fn feedback_follows_mute_and_system_setting() {
         let mut feedback = ClickFeedback::default();
-        let played: Vec<_> = (0..6).filter_map(|_| feedback.next_click(true)).collect();
-        assert_eq!(played, vec![0, 1, 2, 3, 4, 0]);
-        assert_eq!(feedback.next_click(false), None);
+        assert!(feedback.should_click(true));
+        assert!(!feedback.should_click(false));
         feedback.set_muted(true);
-        assert_eq!(feedback.next_click(true), None);
+        assert!(!feedback.should_click(true));
     }
 }

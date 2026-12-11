@@ -1,9 +1,6 @@
 pub trait UiSoundPlayer {
-    /// Plays one synthesized click variant without blocking.
-    ///
-    /// # Arguments
-    /// * `variant` - Index into the variants the player was built with.
-    fn play_click(&self, variant: usize);
+    /// Plays the synthesized click without blocking.
+    fn play_click(&self);
 }
 
 pub trait SystemPreferences {

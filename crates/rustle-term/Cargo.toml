@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 rustle-core.workspace = true
 alacritty_terminal.workspace = true
+unicode-width.workspace = true
 
 [lints]
 workspace = true

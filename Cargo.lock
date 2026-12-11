@@ -3939,8 +3939,10 @@ dependencies = [
  "rustle-core",
  "rustle-macos",
  "rustle-pty",
+ "rustle-shell",
  "rustle-term",
  "rustle-ui",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3987,6 +3989,9 @@ version = "0.0.0"
 [[package]]
 name = "rustle-shell"
 version = "0.0.0"
+dependencies = [
+ "rustle-core",
+]
 
 [[package]]
 name = "rustle-store"
@@ -3998,6 +4003,7 @@ version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
  "rustle-core",
+ "unicode-width",
 ]
 
 [[package]]

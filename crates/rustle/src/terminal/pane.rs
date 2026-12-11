@@ -14,8 +14,9 @@ use rustle_core::ports::SystemPreferences;
 use rustle_core::theme::Theme;
 use rustle_macos::MacSystemPreferences;
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec, home_dir, login_argv0, user_shell};
+use rustle_shell::{LaunchRequest, launch};
 use rustle_term::{
-    GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent, Palette,
+    BlockId, GridSize, Link, Modes, MouseAction, MouseButton as TermButton, MouseEvent, Palette,
     ScrollTarget, SelectionKind, SharedTerminal, Terminal, TerminalEvent, ViewportPoint,
     encode_alternate_scroll, encode_mouse,
 };
@@ -25,9 +26,11 @@ use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
 use rustle_ui::state::{ToHsla, UiExt, UiState};
 
+use super::blocks::{self, BlockLink, BlockView, Composition, Labels, git_branch};
 use super::element::TerminalElement;
 use super::keys::{modifiers, terminal_key};
 use super::metrics::{FrameStats, PaneLayout};
+use super::shell::{install_integration, nonce, state_root};
 use super::wake::{self, Wake};
 use super::{
     ClearBuffer, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, TerminalSettings,
@@ -80,6 +83,12 @@ pub struct ImeState {
     pub selection: Range<usize>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Menu {
+    Link(String),
+    Block(BlockId),
+}
+
 #[derive(Default)]
 struct MouseState {
     selecting: bool,
@@ -107,8 +116,11 @@ pub struct TerminalPane {
     status: PaneStatus,
     ime: Option<ImeState>,
     hovered_link: Option<Link>,
-    menu: Option<(Point<Pixels>, Link)>,
+    menu: Option<(Point<Pixels>, Menu)>,
+    block_link: Option<BlockLink>,
+    home: String,
     mouse: MouseState,
+    view: BlockView,
     layout: Option<PaneLayout>,
     resize: ResizeState,
     frames: FrameStats,
@@ -245,7 +257,10 @@ impl TerminalPane {
             ime: None,
             hovered_link: None,
             menu: None,
+            block_link: None,
+            home: home_dir().to_string_lossy().into_owned(),
             mouse: MouseState::default(),
+            view: BlockView::default(),
             layout: None,
             resize: ResizeState::default(),
             frames: FrameStats::default(),
@@ -299,6 +314,81 @@ impl TerminalPane {
     /// The hovered link cell, if any.
     pub(super) fn link_hover(&self) -> Option<ViewportPoint> {
         self.hovered_link.as_ref().and(self.mouse.hover)
+    }
+
+    /// Tells whether the mouse sits on a link in the block list while ⌘ is held.
+    ///
+    /// # Returns
+    /// True over a hovered block link.
+    pub(super) fn block_link_hovered(&self) -> bool {
+        self.block_link.is_some()
+    }
+
+    /// Composes the block list for painting.
+    ///
+    /// # Arguments
+    /// * `layout` - The pane grid.
+    /// * `cx` - The pane's context, for theme, language and branch reads.
+    ///
+    /// # Returns
+    /// The composed rows and decorations, or `None` while the raw grid shows.
+    pub(super) fn compose_blocks(
+        &mut self,
+        layout: &PaneLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<Composition> {
+        let composition = {
+            let mut terminal = self.terminal.lock();
+            if !blocks::active(&terminal) {
+                return None;
+            }
+            let labels = Labels {
+                running: cx.tr(Text::Running),
+                home: &self.home,
+            };
+            self.view.compose(
+                &mut terminal,
+                layout.rows,
+                layout.columns,
+                cx.theme(),
+                &labels,
+                self.block_link.as_ref(),
+            )
+        };
+        for cwd in self.view.take_branch_requests() {
+            self.read_branch(cwd, cx);
+        }
+        Some(composition)
+    }
+
+    /// Reads a folder's git branch on a background thread, since it may wait on a privacy prompt.
+    ///
+    /// # Arguments
+    /// * `cwd` - The folder.
+    /// * `cx` - The pane's context.
+    fn read_branch(&mut self, cwd: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let folder = cwd.clone();
+            let branch = cx
+                .background_executor()
+                .spawn(async move { git_branch(Path::new(&folder)) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.view.set_branch(&cwd, branch) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Tells whether the pane shows blocks instead of the raw grid.
+    ///
+    /// # Returns
+    /// True once the shell integration runs and no full-screen program owns the screen.
+    fn blocks_active(&self) -> bool {
+        blocks::active(&self.terminal.lock())
     }
 
     /// Returns the frame statistics recorder.
@@ -412,7 +502,7 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn spawn(&mut self, size: GridSize, cx: &mut Context<Self>) {
         let shell = user_shell();
-        let spec = SpawnSpec {
+        let mut spec = SpawnSpec {
             argv0: Some(login_argv0(&shell)),
             program: shell,
             args: Vec::new(),
@@ -421,6 +511,7 @@ impl TerminalPane {
             env_remove: REMOVED_ENV.iter().map(|name| name.to_string()).collect(),
             size: pty_size(size),
         };
+        self.integrate(&mut spec);
         let (sender, mut receiver) = wake::channel();
         let output_terminal = self.terminal.clone();
         let output_sender = sender.clone();
@@ -471,6 +562,36 @@ impl TerminalPane {
         }));
     }
 
+    /// Adds Rustle's shell integration to a spawn spec and turns on blocks when the shell has one.
+    ///
+    /// # Arguments
+    /// * `spec` - The spawn spec, changed in place.
+    fn integrate(&mut self, spec: &mut SpawnSpec) {
+        let (Ok(folder), Ok(nonce)) = (install_integration(&state_root()), nonce()) else {
+            return;
+        };
+        let zdotdir = std::env::var("ZDOTDIR")
+            .ok()
+            .filter(|value| !value.is_empty());
+        let launch = launch(LaunchRequest {
+            program: &spec.program,
+            integration_dir: &folder,
+            nonce: &nonce,
+            inherited_zdotdir: zdotdir.as_deref(),
+        });
+        spec.argv0 = Some(launch.argv0);
+        spec.args = launch.args;
+        spec.env.extend(launch.env);
+        spec.env_remove.extend(launch.env_remove);
+        spec.env_remove
+            .retain(|key| !spec.env.iter().any(|(name, _)| name == key));
+        if launch.kind.integrated() {
+            let mut terminal = self.terminal.lock();
+            terminal.set_marker_nonce(&nonce);
+            terminal.start_shell_blocks();
+        }
+    }
+
     /// Handles output and exit notices coming from the PTY threads.
     ///
     /// # Arguments
@@ -519,9 +640,7 @@ impl TerminalPane {
             self.arm_sync_timer(deadline, cx);
         }
         if dirty {
-            if self.hovered_link.is_some() {
-                self.refresh_hover(cx);
-            }
+            self.refresh_hover(cx);
             cx.notify();
         }
     }
@@ -591,6 +710,10 @@ impl TerminalPane {
                 terminal.scroll(ScrollTarget::Bottom);
                 cx.notify();
             }
+        }
+        if !self.view.following() {
+            self.view.scroll_to_bottom();
+            cx.notify();
         }
         if let Some(pty) = &self.pty {
             pty.write(bytes);
@@ -689,7 +812,19 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = self.terminal.lock().selected_text();
+        let text = {
+            let terminal = self.terminal.lock();
+            if !blocks::active(&terminal) {
+                terminal.selected_text()
+            } else if self.view.has_selection() {
+                self.view.selected_text(&terminal)
+            } else {
+                self.view
+                    .selected_block()
+                    .and_then(|id| BlockView::block_text(&terminal, id))
+                    .map(|(_, output)| output)
+            }
+        };
         if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -712,7 +847,11 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.terminal.lock().select_all();
+        if self.blocks_active() {
+            self.view.select_all();
+        } else {
+            self.terminal.lock().select_all();
+        }
         cx.notify();
     }
 
@@ -722,6 +861,8 @@ impl TerminalPane {
     /// * `cx` - The pane's context.
     fn clear_buffer(&mut self, cx: &mut Context<Self>) {
         self.terminal.lock().clear_buffer();
+        self.view.clear_selection();
+        self.view.scroll_to_bottom();
         cx.notify();
     }
 
@@ -731,7 +872,19 @@ impl TerminalPane {
     /// * `target` - How far to scroll.
     /// * `cx` - The pane's context.
     fn scroll(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
-        self.terminal.lock().scroll(target);
+        if !self.blocks_active() {
+            self.terminal.lock().scroll(target);
+        } else {
+            let rows = self.layout.map_or(1, |layout| layout.rows);
+            let page = i64::from(rows.saturating_sub(1).max(1));
+            match target {
+                ScrollTarget::Lines(lines) => self.view.scroll_by(i64::from(lines), rows),
+                ScrollTarget::PageUp => self.view.scroll_by(page, rows),
+                ScrollTarget::PageDown => self.view.scroll_by(-page, rows),
+                ScrollTarget::Top => self.view.scroll_to_top(),
+                ScrollTarget::Bottom => self.view.scroll_to_bottom(),
+            }
+        }
         cx.notify();
     }
 
@@ -747,6 +900,8 @@ impl TerminalPane {
         self.io = None;
         self.title = None;
         self.hovered_link = None;
+        self.block_link = None;
+        self.view = BlockView::default();
         self.menu = None;
         self.status = PaneStatus::Starting;
         cx.emit(PaneEvent::TitleChanged);
@@ -811,6 +966,10 @@ impl TerminalPane {
             gpui::MouseButton::Middle => TermButton::Middle,
             _ => return,
         };
+        if self.blocks_active() {
+            self.block_mouse_down(event, button, cell, modes, cx);
+            return;
+        }
         if button == TermButton::Left && event.modifiers.platform {
             let link = self.terminal.lock().link_at(cell);
             if let Some(link) = link {
@@ -834,6 +993,90 @@ impl TerminalPane {
             TermButton::Right => self.right_click(event.position, cell, cx),
             _ => {}
         }
+    }
+
+    /// Handles a press over the block list: links, reports to inline programs, selection and menus.
+    ///
+    /// # Arguments
+    /// * `event` - The mouse event.
+    /// * `button` - The pressed button.
+    /// * `cell` - The viewport cell under the mouse.
+    /// * `modes` - The program's mouse modes.
+    /// * `cx` - The pane's context.
+    fn block_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        button: TermButton,
+        cell: ViewportPoint,
+        modes: Modes,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self
+            .view
+            .link_at(&mut self.terminal.lock(), cell.row, cell.column);
+        if button == TermButton::Left
+            && event.modifiers.platform
+            && let Some(link) = &link
+        {
+            cx.open_url(link.target());
+            return;
+        }
+        let screen = self.view.screen_row(&self.terminal.lock(), cell.row);
+        if modes.mouse.any()
+            && !event.modifiers.shift
+            && let Some(row) = screen
+        {
+            self.mouse.reported = Some(button);
+            let point = ViewportPoint { row, ..cell };
+            self.report_mouse(
+                MouseAction::Press,
+                Some(button),
+                point,
+                &event.modifiers,
+                modes,
+            );
+            return;
+        }
+        let position = self.view.position(cell.row, cell.column);
+        match button {
+            TermButton::Left => {
+                if event.modifiers.shift && self.view.has_selection() {
+                    self.view.extend_selection(position);
+                } else {
+                    let terminal = self.terminal.lock();
+                    self.view
+                        .start_selection(&terminal, position, event.click_count);
+                }
+                self.mouse.selecting = true;
+            }
+            TermButton::Right => {
+                let block = self.clicked_block(cell.row);
+                if let Some(link) = link {
+                    self.menu = Some((event.position, Menu::Link(link.target().to_string())));
+                } else if self.view.has_selection() {
+                    self.copy(cx);
+                } else if let Some(id) = block {
+                    self.view.select_block(id);
+                    self.menu = Some((event.position, Menu::Block(id)));
+                } else {
+                    self.paste(cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Finds the finished block shown on a viewport row.
+    ///
+    /// # Arguments
+    /// * `row` - Viewport row.
+    ///
+    /// # Returns
+    /// The block's id, if the row shows a finished block.
+    fn clicked_block(&self, row: u16) -> Option<BlockId> {
+        let source = self.view.source_at(row)?;
+        BlockView::block_of(&self.terminal.lock(), source)
     }
 
     /// Starts or extends a selection from a left click.
@@ -881,7 +1124,7 @@ impl TerminalPane {
     ) {
         let link = self.terminal.lock().link_at(cell);
         if let Some(link) = link {
-            self.menu = Some((position, link));
+            self.menu = Some((position, Menu::Link(link.target)));
             cx.notify();
             return;
         }
@@ -908,13 +1151,18 @@ impl TerminalPane {
             return;
         };
         let (cell, side) = layout.cell_at(event.position);
+        let blocks = self.blocks_active();
         if let Some(button) = self.mouse.reported {
-            if event.pressed_button.is_some() && self.mouse.last_report != Some(cell) {
+            let report = self.report_cell(cell, blocks);
+            if event.pressed_button.is_some()
+                && let Some(report) = report
+                && self.mouse.last_report != Some(report)
+            {
                 let modes = self.terminal.lock().modes();
                 self.report_mouse(
                     MouseAction::Motion,
                     Some(button),
-                    cell,
+                    report,
                     &event.modifiers,
                     modes,
                 );
@@ -924,6 +1172,17 @@ impl TerminalPane {
         if self.mouse.selecting && event.pressed_button == Some(gpui::MouseButton::Left) {
             let origin = layout.origin();
             let bottom = origin.y + layout.metrics.height * f32::from(layout.rows);
+            if blocks {
+                if event.position.y < origin.y {
+                    self.view.scroll_by(1, layout.rows);
+                } else if event.position.y > bottom {
+                    self.view.scroll_by(-1, layout.rows);
+                }
+                let position = self.view.position(cell.row, cell.column);
+                self.view.extend_selection(position);
+                cx.notify();
+                return;
+            }
             let mut terminal = self.terminal.lock();
             if event.position.y < origin.y {
                 terminal.scroll(ScrollTarget::Lines(1));
@@ -939,7 +1198,7 @@ impl TerminalPane {
         if hover != self.mouse.hover {
             self.mouse.hover = hover;
             let modes = self.terminal.lock().modes();
-            if let Some(cell) = hover
+            if let Some(cell) = hover.and_then(|cell| self.report_cell(cell, blocks))
                 && modes.mouse.motion
                 && !event.modifiers.shift
             {
@@ -955,18 +1214,32 @@ impl TerminalPane {
     /// * `event` - The mouse event.
     /// * `cx` - The pane's context.
     pub(super) fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let blocks = self.blocks_active();
         if let Some(button) = self.mouse.reported.take() {
             if let Some(layout) = self.layout {
                 let (cell, _) = layout.cell_at(event.position);
+                let report = self.report_cell(cell, blocks).or(self.mouse.last_report);
                 let modes = self.terminal.lock().modes();
-                self.report_mouse(
-                    MouseAction::Release,
-                    Some(button),
-                    cell,
-                    &event.modifiers,
-                    modes,
-                );
+                if let Some(report) = report {
+                    self.report_mouse(
+                        MouseAction::Release,
+                        Some(button),
+                        report,
+                        &event.modifiers,
+                        modes,
+                    );
+                }
             }
+            return;
+        }
+        if self.mouse.selecting && blocks {
+            self.mouse.selecting = false;
+            let clicked = self.layout.and_then(|layout| {
+                let (cell, _) = layout.cell_at(event.position);
+                self.clicked_block(cell.row)
+            });
+            self.view.finish_selection(clicked);
+            cx.notify();
             return;
         }
         if self.mouse.selecting {
@@ -998,8 +1271,15 @@ impl TerminalPane {
         }
         self.mouse.wheel_lines -= lines as f32;
         let modes = self.terminal.lock().modes();
-        if modes.mouse.any() && !event.modifiers.shift {
-            let (cell, _) = layout.cell_at(event.position);
+        let (cell, _) = layout.cell_at(event.position);
+        let blocks = self.blocks_active();
+        let report = self.report_cell(cell, blocks);
+        if blocks && (report.is_none() || !modes.mouse.any() || event.modifiers.shift) {
+            self.scroll(ScrollTarget::Lines(lines), cx);
+        } else if modes.mouse.any()
+            && !event.modifiers.shift
+            && let Some(cell) = report
+        {
             let button = if lines > 0 {
                 TermButton::WheelUp
             } else {
@@ -1041,14 +1321,46 @@ impl TerminalPane {
     /// * `command` - Whether ⌘ is held.
     /// * `cx` - The pane's context.
     fn update_hover(&mut self, command: bool, cx: &mut Context<Self>) {
-        let link = match (command, self.mouse.hover) {
-            (true, Some(cell)) => self.terminal.lock().link_at(cell),
-            _ => None,
+        let cell = self.mouse.hover.filter(|_| command);
+        self.set_hover(cell, cx);
+    }
+
+    /// Stores the link under a cell, in the raw grid or the block list.
+    ///
+    /// # Arguments
+    /// * `cell` - The hovered cell, or `None` to clear the hover.
+    /// * `cx` - The pane's context.
+    fn set_hover(&mut self, cell: Option<ViewportPoint>, cx: &mut Context<Self>) {
+        let (link, block_link) = match cell {
+            Some(cell) if self.blocks_active() => (
+                None,
+                self.view
+                    .link_at(&mut self.terminal.lock(), cell.row, cell.column),
+            ),
+            Some(cell) => (self.terminal.lock().link_at(cell), None),
+            None => (None, None),
         };
-        if link != self.hovered_link {
+        if link != self.hovered_link || block_link != self.block_link {
             self.hovered_link = link;
+            self.block_link = block_link;
             cx.notify();
         }
+    }
+
+    /// Converts a viewport cell to the screen cell reported to programs.
+    ///
+    /// # Arguments
+    /// * `cell` - The viewport cell.
+    /// * `blocks` - Whether the block list is shown.
+    ///
+    /// # Returns
+    /// The screen cell, or `None` over block rows that are not on the live screen.
+    fn report_cell(&self, cell: ViewportPoint, blocks: bool) -> Option<ViewportPoint> {
+        if !blocks {
+            return Some(cell);
+        }
+        let row = self.view.screen_row(&self.terminal.lock(), cell.row)?;
+        Some(ViewportPoint { row, ..cell })
     }
 
     /// Re-reads the hovered link after the screen changed under it.
@@ -1056,13 +1368,8 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn refresh_hover(&mut self, cx: &mut Context<Self>) {
-        let link = self
-            .mouse
-            .hover
-            .and_then(|cell| self.terminal.lock().link_at(cell));
-        if link != self.hovered_link {
-            self.hovered_link = link;
-            cx.notify();
+        if self.hovered_link.is_some() || self.block_link.is_some() {
+            self.set_hover(self.mouse.hover, cx);
         }
     }
 
@@ -1120,19 +1427,14 @@ impl TerminalPane {
     /// # Returns
     /// The menu, or `None` when closed.
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (position, link) = self.menu.clone()?;
-        let open_target = link.target.clone();
-        let copy_target = link.target;
-        let entity = cx.entity().downgrade();
-        Some(
-            PopoverMenu::new(
-                "terminal-link-menu",
+        let (position, menu) = self.menu.clone()?;
+        let entries = match menu {
+            Menu::Link(target) => {
+                let copy_target = target.clone();
                 vec![
                     MenuEntry::Action(
-                        MenuAction::new(cx.tr(Text::OpenLink), move |_, cx| {
-                            cx.open_url(&open_target)
-                        })
-                        .icon(Icon::ChevronRight),
+                        MenuAction::new(cx.tr(Text::OpenLink), move |_, cx| cx.open_url(&target))
+                            .icon(Icon::ChevronRight),
                     ),
                     MenuEntry::Action(
                         MenuAction::new(cx.tr(Text::CopyLink), move |_, cx| {
@@ -1140,16 +1442,36 @@ impl TerminalPane {
                         })
                         .icon(Icon::Copy),
                     ),
-                ],
-                move |_, cx| {
-                    entity
-                        .update(cx, |this, cx| {
-                            this.menu = None;
-                            cx.notify();
+                ]
+            }
+            Menu::Block(id) => {
+                let (command, output) = BlockView::block_text(&self.terminal.lock(), id)?;
+                vec![
+                    MenuEntry::Action(
+                        MenuAction::new(cx.tr(Text::CopyCommand), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                         })
-                        .ok();
-                },
-            )
+                        .icon(Icon::Copy),
+                    ),
+                    MenuEntry::Action(
+                        MenuAction::new(cx.tr(Text::CopyOutput), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(output.clone()))
+                        })
+                        .icon(Icon::Copy),
+                    ),
+                ]
+            }
+        };
+        let entity = cx.entity().downgrade();
+        Some(
+            PopoverMenu::new("terminal-menu", entries, move |_, cx| {
+                entity
+                    .update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            })
             .at(position)
             .into_any_element(),
         )
