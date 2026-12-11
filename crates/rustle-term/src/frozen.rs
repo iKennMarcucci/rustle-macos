@@ -237,6 +237,53 @@ impl FrozenLine {
     /// Fills in the cell width from the text.
     ///
     /// # Returns
+    /// Replaces every character in a byte range with `*`, keeping character counts and styles.
+    ///
+    /// # Arguments
+    /// * `bytes` - The range in `text()`; it is widened to character boundaries.
+    ///
+    /// # Returns
+    /// True when a character changed; hyperlinks touching the range are dropped.
+    pub fn mask(&mut self, bytes: Range<usize>) -> bool {
+        let mut text = String::with_capacity(self.text.len());
+        let (mut first, mut last) = (None, 0u32);
+        for (index, (offset, ch)) in self.text.char_indices().enumerate() {
+            let end = offset + ch.len_utf8();
+            if end > bytes.start && offset < bytes.end {
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
+                first.get_or_insert(index);
+                last = index + 1;
+                text.push('*');
+            } else {
+                text.push(ch);
+            }
+        }
+        let Some(first) = first else {
+            return false;
+        };
+        self.links
+            .retain(|link| link.end <= first || link.start >= last);
+        self.text = text;
+        *self = std::mem::take(self).measured();
+        true
+    }
+
+    /// Lists the OSC 8 hyperlink targets on the line.
+    ///
+    /// # Returns
+    /// Each target once per run, in order.
+    pub fn hyperlinks(&self) -> Vec<&str> {
+        self.links.iter().map(|link| &*link.uri).collect()
+    }
+
+    /// Drops the OSC 8 hyperlinks whose target fails a test.
+    ///
+    /// # Arguments
+    /// * `keep` - Returns true for targets to keep.
+    pub fn retain_hyperlinks(&mut self, keep: impl Fn(&str) -> bool) {
+        self.links.retain(|link| keep(&link.uri));
+    }
+
     /// The line, ready to wrap.
     pub(crate) fn measured(mut self) -> Self {
         (self.cells, self.wide) = wrap::measure(&self);
