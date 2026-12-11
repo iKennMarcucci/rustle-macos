@@ -18,6 +18,9 @@ gpui_platform.workspace = true
 rustle-core.workspace = true
 rustle-ui.workspace = true
 rustle-macos.workspace = true
+rustle-term.workspace = true
+rustle-pty.workspace = true
+futures.workspace = true
 
 [lints]
 workspace = true

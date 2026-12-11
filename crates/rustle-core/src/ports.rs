@@ -24,4 +24,10 @@ pub trait SystemPreferences {
     /// # Returns
     /// True when animations should be skipped.
     fn reduce_motion(&self) -> bool;
+
+    /// Returns the user's region locale, such as `es_CO`.
+    ///
+    /// # Returns
+    /// The locale identifier, or `None` when the system does not report one.
+    fn locale_identifier(&self) -> Option<String>;
 }

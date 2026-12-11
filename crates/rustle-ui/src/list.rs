@@ -1,3 +1,4 @@
+use crate::button::PressKeepsFocus;
 use std::rc::Rc;
 
 use gpui::{
@@ -204,6 +205,7 @@ impl RenderOnce for ListRow {
                     .active(move |style| style.bg(press))
             })
             .focusable()
+            .press_keeps_focus()
             .tab_stop(true)
             .cursor_pointer()
             .focus_visible(move |style| style.shadow(ring))
@@ -347,6 +349,7 @@ impl RenderOnce for TabStrip {
                     .my(px(spacing::S4))
                     .rounded(px(radius::CONTROL))
                     .focusable()
+                    .press_keeps_focus()
                     .tab_stop(true)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
@@ -464,6 +467,7 @@ impl RenderOnce for Segmented {
                             .hover(move |style| style.bg(hover))
                     })
                     .focusable()
+                    .press_keeps_focus()
                     .tab_stop(true)
                     .cursor_pointer()
                     .focus_visible(move |style| style.shadow(ring))

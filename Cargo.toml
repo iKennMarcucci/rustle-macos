@@ -19,6 +19,11 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSLocale", "NSObject", "NSString", "NSUserDefaults"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSSound", "NSWorkspace"] }
 unicode-segmentation = "1.14"
+libc = "0.2.191"
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+futures = "0.3.34"
+rustle-term = { path = "crates/rustle-term" }
+rustle-pty = { path = "crates/rustle-pty" }
 rustle-core = { path = "crates/rustle-core" }
 rustle-ui = { path = "crates/rustle-ui" }
 rustle-macos = { path = "crates/rustle-macos" }
@@ -44,4 +49,13 @@ incremental = false
 opt-level = 3
 
 [profile.release.package.gpui_platform_macos]
+opt-level = 3
+
+[profile.release.package.alacritty_terminal]
+opt-level = 3
+
+[profile.release.package.vte]
+opt-level = 3
+
+[profile.release.package.rustle-term]
 opt-level = 3

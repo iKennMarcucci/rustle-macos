@@ -2,6 +2,7 @@
 
 pub mod color;
 pub mod i18n;
+pub mod ids;
 pub mod metrics;
 pub mod ports;
 pub mod sound;

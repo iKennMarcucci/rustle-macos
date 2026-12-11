@@ -11,6 +11,18 @@ use crate::state::{ToHsla, UiExt, play_click};
 
 pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+pub trait PressKeepsFocus: InteractiveElement + Sized {
+    /// Keeps a pointer press from moving keyboard focus, as native macOS controls do.
+    ///
+    /// # Returns
+    /// The element, still focusable with Tab.
+    fn press_keeps_focus(self) -> Self {
+        self.on_any_mouse_down(|_, window, _| window.prevent_default())
+    }
+}
+
+impl<E: InteractiveElement> PressKeepsFocus for E {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
@@ -228,6 +240,7 @@ impl RenderOnce for Button {
             .when(disabled, |el| el.opacity(0.4))
             .when(!disabled, |el| {
                 el.focusable()
+                    .press_keeps_focus()
                     .tab_stop(true)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
@@ -341,6 +354,7 @@ impl RenderOnce for IconButton {
             .rounded(px(radius::CONTROL))
             .when(self.selected, |el| el.bg(theme.overlay.selected.hsla()))
             .focusable()
+            .press_keeps_focus()
             .tab_stop(true)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))

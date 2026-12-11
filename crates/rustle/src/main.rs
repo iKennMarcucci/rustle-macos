@@ -1,6 +1,8 @@
 mod actions;
 mod chrome;
+mod fonts;
 mod gallery;
+mod terminal;
 mod workspace;
 
 use gpui::{
@@ -67,6 +69,8 @@ fn main() {
         cx.set_reduce_motion(MacSystemPreferences.reduce_motion());
         let appearance = appearance_of(cx.window_appearance());
         rustle_ui::init(cx, ui_config(), appearance);
+        fonts::register(cx).ok();
+        terminal::init(cx);
         actions::register(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

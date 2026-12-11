@@ -1,3 +1,4 @@
+use crate::button::PressKeepsFocus;
 use std::rc::Rc;
 
 use gpui::{
@@ -152,6 +153,7 @@ impl RenderOnce for Switch {
             .when(self.disabled, |el| el.opacity(0.4))
             .when(!self.disabled, |el| {
                 el.focusable()
+                    .press_keeps_focus()
                     .tab_stop(true)
                     .cursor_pointer()
                     .focus_visible(move |style| style.shadow(ring))

@@ -104,6 +104,7 @@ pub struct Theme {
 
 const SURFACE_MIX: [f32; 4] = [0.04, 0.08, 0.12, 0.18];
 const MIN_LIGHT_CONTRAST: f32 = 4.5;
+const LIGHT_BLACK_CONTRAST: f32 = 15.0;
 
 const DARK_ANSI: [u32; 16] = [
     0x5C6370, 0xF0727A, 0x8BD5A0, 0xE9C77B, 0x7AB2F5, 0xC792EA, 0x6CD3D0, 0xD8DCE2, 0x8A919C,
@@ -213,13 +214,15 @@ pub fn dark_base() -> ThemeBase {
 pub fn light_base() -> ThemeBase {
     let background = Rgba::from_hex(0xFBFBFA);
     let readable = |color: Rgba| color.with_min_contrast(background, MIN_LIGHT_CONTRAST);
+    let mut ansi = DARK_ANSI.map(|hex| readable(Rgba::from_hex(hex)));
+    ansi[0] = Rgba::from_hex(DARK_ANSI[0]).with_min_contrast(background, LIGHT_BLACK_CONTRAST);
     ThemeBase {
         name: "Rustle Light".into(),
         appearance: Appearance::Light,
         background,
         foreground: Rgba::from_hex(0x16181C),
         accent: Rgba::from_hex(0x0E7FA6),
-        ansi: DARK_ANSI.map(|hex| readable(Rgba::from_hex(hex))),
+        ansi,
         status: StatusColors {
             success: readable(DARK_STATUS.success),
             warn: readable(DARK_STATUS.warn),
@@ -279,6 +282,18 @@ mod tests {
             assert!(color.contrast(theme.background) >= MIN_LIGHT_CONTRAST);
         }
         assert!((theme.scrim.a - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn light_black_reads_on_every_chromatic_ansi() {
+        let ansi = Theme::builtin(Appearance::Light).ansi;
+        for index in (1..=6).chain(9..=14) {
+            assert!(
+                ansi[0].contrast(ansi[index]) >= 3.0,
+                "black on ansi {index} {}",
+                ansi[index].to_hex()
+            );
+        }
     }
 
     #[test]
