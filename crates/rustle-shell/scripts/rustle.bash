@@ -83,19 +83,22 @@ if [ -n "$__rustle_nonce" ]; then
     REPLY=${line%%[!0-9]*}
   }
 
-  __rustle_command_text() {
+  __rustle_new_history() {
     local line number
     __rustle_latest_history
     number=$REPLY
-    line=$__rustle_history_line
+    REPLY=
     if [ -n "$number" ] && [ "$number" != "$__rustle_history_number" ]; then
       __rustle_history_number=$number
-      line=${line#"$number"}
+      line=${__rustle_history_line#"$number"}
       line=${line#?}
       REPLY=${line# }
-    else
-      REPLY=$BASH_COMMAND
     fi
+  }
+
+  __rustle_command_text() {
+    __rustle_new_history
+    [ -n "$REPLY" ] || REPLY=$BASH_COMMAND
   }
 
   __rustle_debug() {
@@ -132,10 +135,16 @@ __rustle_ready" ;;
   }
 
   __rustle_precmd() {
-    local code=$?
+    local code=$? REPLY
     if [ -n "$__rustle_running" ]; then
       __rustle_running=
       __rustle_mark D "$code"
+    elif [ -n "$__rustle_history_known" ]; then
+      __rustle_new_history
+      if [ -n "$REPLY" ]; then
+        __rustle_mark E "$REPLY"
+        __rustle_mark D "$code"
+      fi
     fi
     __rustle_mark P "$PWD"
     __rustle_metadata

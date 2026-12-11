@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod blocks;
+mod codec;
+mod frozen;
 mod input;
 mod links;
 mod markers;
@@ -9,6 +12,9 @@ mod snapshot;
 mod terminal;
 mod utf8;
 
+pub use blocks::{Block, BlockId, BlockInfo, BlockKind, Phase};
+pub use codec::{CodecError, decode_block, encode_block};
+pub use frozen::FrozenLine;
 pub use input::{
     Key, Modifiers, MouseAction, MouseButton, MouseEvent, MouseModes, NamedKey,
     encode_alternate_scroll, encode_mouse,

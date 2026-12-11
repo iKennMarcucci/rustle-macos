@@ -9,12 +9,14 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Handler, Processor, StdSyncHandler};
 use rustle_core::shell::ShellMarker;
 
+use crate::blocks::{Block, BlockEngine, BlockInfo, Limits, Phase, UNBOUNDED_HISTORY};
+use crate::frozen::{self, FrozenLine};
 use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
 use crate::markers::MarkerScanner;
 use crate::palette::{ColorResolver, Palette, to_rgb};
 use crate::snapshot::{self, LinkMarks, Snapshot, line_to_viewport, viewport_to_line};
-use crate::utf8::Utf8Carry;
+use crate::utf8::{self, Utf8Carry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
@@ -109,6 +111,7 @@ pub struct Terminal {
     carry: Utf8Carry,
     scanner: Option<MarkerScanner>,
     markers: Vec<ShellMarker>,
+    engine: Option<BlockEngine>,
     replies: Vec<u8>,
     notices: Vec<TerminalEvent>,
     size: GridSize,
@@ -140,6 +143,7 @@ impl Terminal {
             carry: Utf8Carry::default(),
             scanner: None,
             markers: Vec::new(),
+            engine: None,
             replies: Vec::new(),
             notices: Vec::new(),
             size,
@@ -161,14 +165,24 @@ impl Terminal {
             term,
             scanner,
             markers,
+            engine,
             ..
         } = self;
-        carry.split(bytes, |chunk| match scanner {
-            Some(scanner) => scanner.split(chunk, |part, marker| {
-                parser.advance(term, part);
+        carry.split(bytes, |chunk| match engine {
+            Some(engine) => bounded(chunk, engine.limits().chunk, |part| {
+                scan(scanner, part, |piece, marker| {
+                    parser.advance(term, piece);
+                    if let Some(marker) = marker {
+                        engine.apply(&marker, term, parser);
+                        markers.push(marker);
+                    }
+                });
+                engine.spill(term);
+            }),
+            None => scan(scanner, chunk, |piece, marker| {
+                parser.advance(term, piece);
                 markers.extend(marker);
             }),
-            None => parser.advance(term, chunk),
         });
         self.dirty |= self.parser.sync_bytes_count() < bytes.len();
         self.drain_events();
@@ -180,6 +194,117 @@ impl Terminal {
     /// * `nonce` - The nonce given to the shell; markers with any other nonce are ignored.
     pub fn set_marker_nonce(&mut self, nonce: &str) {
         self.scanner = Some(MarkerScanner::new(nonce));
+    }
+
+    /// Splits output into command blocks driven by the shell integration markers.
+    pub fn start_shell_blocks(&mut self) {
+        self.use_engine(BlockEngine::integrated(Limits::DEFAULT));
+    }
+
+    /// Shows the whole output of a program as one block that ends when the program does.
+    ///
+    /// # Arguments
+    /// * `title` - The block header.
+    /// * `cwd` - The program's working directory.
+    pub fn start_process_block(&mut self, title: &str, cwd: &str) {
+        self.use_engine(BlockEngine::process(title, cwd, Limits::DEFAULT));
+    }
+
+    /// Changes how many history lines the live grid holds before moving the oldest ones into blocks.
+    ///
+    /// # Arguments
+    /// * `spill_at` - History size that triggers a move.
+    /// * `keep` - History size left after a move.
+    pub fn set_spill_limits(&mut self, spill_at: usize, keep: usize) {
+        if let Some(engine) = self.engine.as_mut() {
+            let limits = engine.limits();
+            engine.set_limits(Limits {
+                spill_at: spill_at.max(1),
+                keep: keep.min(spill_at.max(1) - 1),
+                ..limits
+            });
+        }
+    }
+
+    /// Installs a block engine; history is never dropped because the engine moves it into blocks.
+    ///
+    /// # Arguments
+    /// * `engine` - The engine.
+    fn use_engine(&mut self, engine: BlockEngine) {
+        self.term.grid_mut().update_history(UNBOUNDED_HISTORY);
+        self.engine = Some(engine);
+        self.dirty = true;
+    }
+
+    /// Returns the block lifecycle phase.
+    ///
+    /// # Returns
+    /// The phase, or `None` for a classic terminal without blocks.
+    pub fn phase(&self) -> Option<Phase> {
+        self.engine.as_ref().map(BlockEngine::phase)
+    }
+
+    /// Returns the finished blocks, oldest first.
+    ///
+    /// # Returns
+    /// The blocks; empty for a classic terminal.
+    pub fn blocks(&self) -> &[Block] {
+        self.engine.as_ref().map_or(&[], BlockEngine::blocks)
+    }
+
+    /// Returns the block whose output is in the live grid.
+    ///
+    /// # Returns
+    /// Its header and the lines already moved out of the grid, or `None`.
+    pub fn running_block(&self) -> Option<(&BlockInfo, &[FrozenLine])> {
+        self.engine.as_ref().and_then(BlockEngine::running)
+    }
+
+    /// Returns the working directory the shell last reported.
+    ///
+    /// # Returns
+    /// The path, empty when unknown.
+    pub fn cwd(&self) -> &str {
+        self.engine.as_ref().map_or("", BlockEngine::cwd)
+    }
+
+    /// Returns a counter that changes whenever blocks are added, removed or finished.
+    ///
+    /// # Returns
+    /// The revision, zero for a classic terminal.
+    pub fn blocks_revision(&self) -> u64 {
+        self.engine.as_ref().map_or(0, BlockEngine::revision)
+    }
+
+    /// Tells whether the shell's line editor owns the live grid.
+    ///
+    /// # Returns
+    /// True while the shell waits at its prompt.
+    pub fn editing(&self) -> bool {
+        self.engine.as_ref().is_some_and(BlockEngine::editing)
+    }
+
+    /// Records the exit status of a program shown as a process block.
+    ///
+    /// # Arguments
+    /// * `code` - The exit status.
+    pub fn process_exited(&mut self, code: i32) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.process_exited(code);
+            self.dirty = true;
+        }
+    }
+
+    /// Returns the live grid's logical lines, history included, for tests and diagnostics.
+    ///
+    /// # Returns
+    /// The text of each logical line, without trailing empty lines.
+    pub fn live_lines(&self) -> Vec<String> {
+        let history = i32::try_from(self.term.grid().history_size()).unwrap_or(i32::MAX);
+        let bottom = i32::try_from(self.term.screen_lines()).unwrap_or(i32::MAX) - 1;
+        let mut lines = frozen::freeze(&self.term, Line(-history), Line(bottom));
+        frozen::trim_trailing_empty(&mut lines);
+        lines.iter().map(|line| line.text().to_string()).collect()
     }
 
     /// Takes the shell integration markers parsed since the last call.
@@ -207,6 +332,9 @@ impl Terminal {
             );
         }
         self.parser.stop_sync(&mut self.term);
+        if let Some(engine) = self.engine.as_mut() {
+            engine.finish(&mut self.term, &mut self.parser);
+        }
         self.dirty = true;
         self.drain_events();
     }
@@ -294,6 +422,9 @@ impl Terminal {
         if size != self.size {
             self.size = size;
             self.term.resize(size);
+            if let Some(engine) = self.engine.as_mut() {
+                engine.spill(&mut self.term);
+            }
             self.dirty = true;
         }
     }
@@ -529,8 +660,13 @@ impl Terminal {
             .filter(|text| !text.is_empty())
     }
 
-    /// Clears scrollback and screen, keeping the cursor line at the top.
+    /// Clears finished blocks, or scrollback and screen in a classic terminal, keeping the cursor line.
     pub fn clear_buffer(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.clear_blocks(false);
+            self.dirty = true;
+            return;
+        }
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
             let cursor = self.term.grid().cursor.point;
             let above = usize::try_from(cursor.line.0).unwrap_or(0);
@@ -597,6 +733,41 @@ impl Terminal {
             row: u16::try_from(point.line.0).unwrap_or(0),
             column: u16::try_from(point.column.0).unwrap_or(u16::MAX),
         }
+    }
+}
+
+/// Feeds output to a sink in slices no longer than a limit, each ending on a character boundary.
+///
+/// # Arguments
+/// * `bytes` - Output that ends on a character boundary.
+/// * `limit` - Largest slice, at least four bytes.
+/// * `sink` - Receives the slices in order.
+fn bounded(mut bytes: &[u8], limit: usize, mut sink: impl FnMut(&[u8])) {
+    while bytes.len() > limit {
+        let cut = limit - utf8::incomplete_tail(&bytes[..limit]);
+        let (head, rest) = bytes.split_at(cut.max(1));
+        sink(head);
+        bytes = rest;
+    }
+    if !bytes.is_empty() {
+        sink(bytes);
+    }
+}
+
+/// Splits output at shell markers when they are being recognized.
+///
+/// # Arguments
+/// * `scanner` - The marker scanner, if any.
+/// * `bytes` - The output slice.
+/// * `sink` - Receives each piece with the marker that ends it.
+fn scan(
+    scanner: &mut Option<MarkerScanner>,
+    bytes: &[u8],
+    mut sink: impl FnMut(&[u8], Option<ShellMarker>),
+) {
+    match scanner {
+        Some(scanner) => scanner.split(bytes, sink),
+        None => sink(bytes, None),
     }
 }
 

@@ -7,16 +7,18 @@ pub enum MarkerKind {
     Ready,
     EditorReady,
     CommandStart,
+    LateStart,
     CommandEnd,
     State,
     Metadata,
     Clear,
 }
 
-const CODES: [(MarkerKind, u8); 7] = [
+const CODES: [(MarkerKind, u8); 8] = [
     (MarkerKind::Ready, b'R'),
     (MarkerKind::EditorReady, b'B'),
     (MarkerKind::CommandStart, b'C'),
+    (MarkerKind::LateStart, b'E'),
     (MarkerKind::CommandEnd, b'D'),
     (MarkerKind::State, b'P'),
     (MarkerKind::Metadata, b'M'),
