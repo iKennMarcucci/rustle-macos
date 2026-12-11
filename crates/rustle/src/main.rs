@@ -1,30 +1,20 @@
+mod actions;
+mod chrome;
+mod gallery;
+mod workspace;
+
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, Menu, MenuItem, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
+use rustle_core::i18n::LanguagePreference;
+use rustle_core::ports::{SystemPreferences, UiSoundPlayer};
+use rustle_core::sound::click_variants;
+use rustle_core::theme::ThemeMode;
+use rustle_macos::{MacClickPlayer, MacSystemPreferences};
+use rustle_ui::state::{UiConfig, appearance_of};
 
-actions!(rustle, [Quit, CloseWindow]);
-
-struct Workspace {
-    focus_handle: FocusHandle,
-}
-
-impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .track_focus(&self.focus_handle)
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x0A0C0F))
-            .text_color(rgb(0x1597C1))
-            .text_xl()
-            .child("Rustle")
-    }
-}
+use crate::workspace::Workspace;
 
 /// Builds the options of the main window.
 ///
@@ -43,43 +33,49 @@ fn main_window_options(cx: &App) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Rustle".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.0), px(14.0))),
+            traffic_light_position: Some(chrome::traffic_light_position()),
         }),
-        window_min_size: Some(size(px(480.0), px(320.0))),
+        window_min_size: Some(size(px(560.0), px(360.0))),
         inactive_frame_interval: None,
         ..Default::default()
     }
 }
 
-/// Registers global actions, key bindings and the application menu.
+/// Builds the UI configuration from the macOS adapters.
 ///
-/// # Arguments
-/// * `cx` - Application context receiving the registrations.
-fn register_app_actions(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
-    ]);
-    cx.set_menus([Menu::new("Rustle").items([MenuItem::action("Quit Rustle", Quit)])]);
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.quit();
-        }
-    })
-    .detach();
+/// # Returns
+/// Defaults that follow the system, with the synthesized click loaded.
+fn ui_config() -> UiConfig {
+    let player = MacClickPlayer::new(click_variants());
+    let player: Option<Box<dyn UiSoundPlayer>> = if player.is_empty() {
+        None
+    } else {
+        Some(Box::new(player))
+    };
+    UiConfig {
+        theme_mode: ThemeMode::System,
+        language_preference: LanguagePreference::System,
+        click_muted: false,
+        preferences: Box::new(MacSystemPreferences),
+        player,
+    }
 }
 
 /// Starts the application and opens the main window.
 fn main() {
     application().run(|cx: &mut App| {
-        register_app_actions(cx);
+        cx.set_reduce_motion(MacSystemPreferences.reduce_motion());
+        let appearance = appearance_of(cx.window_appearance());
+        rustle_ui::init(cx, ui_config(), appearance);
+        actions::register(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.open_window(main_window_options(cx), |window, cx| {
-            cx.new(|cx| {
-                let focus_handle = cx.focus_handle();
-                focus_handle.focus(window, cx);
-                Workspace { focus_handle }
-            })
+            cx.new(|cx| Workspace::new(window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
