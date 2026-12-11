@@ -2,6 +2,7 @@
 
 mod commands;
 mod metadata;
+mod submission;
 mod syntax;
 
 use std::path::Path;
@@ -10,6 +11,7 @@ use rustle_core::shell::NONCE_VARIABLE;
 
 pub use commands::{CommandIndex, PathScanner};
 pub use metadata::ShellMetadata;
+pub use submission::{BASH_KEYS_LIMIT, Delivery, deliver, run_file, sanitize};
 pub use syntax::{Analysis, CommandWord, Dialect, Span, SpanKind, analyze};
 
 pub const USER_ZDOTDIR_VARIABLE: &str = "RUSTLE_USER_ZDOTDIR";

@@ -76,6 +76,7 @@ pub(crate) struct BlockEngine {
     pending: Vec<FrozenLine>,
     cwd: String,
     editing: bool,
+    submitted: Option<String>,
     next_id: u64,
     revision: u64,
     limits: Limits,
@@ -99,6 +100,7 @@ impl BlockEngine {
             pending: Vec::new(),
             cwd: String::new(),
             editing: false,
+            submitted: None,
             next_id: 1,
             revision: 0,
             limits,
@@ -215,6 +217,33 @@ impl BlockEngine {
         }
     }
 
+    /// Records a command the editor is about to send: output above the cursor becomes a background block.
+    ///
+    /// # Arguments
+    /// * `text` - The submitted text, used as the next block's header.
+    /// * `term` - The terminal.
+    /// * `parser` - The parser.
+    ///
+    /// # Returns
+    /// False unless the shell is idle with its line editor ready.
+    pub fn submit<T: EventListener>(
+        &mut self,
+        text: &str,
+        term: &mut Term<T>,
+        parser: &mut Parser,
+    ) -> bool {
+        if self.phase != Phase::Idle || !self.editing {
+            return false;
+        }
+        let lines = take_above_cursor(term, parser);
+        self.pending.extend(lines);
+        self.push_background();
+        self.submitted = Some(text.to_string());
+        self.editing = false;
+        self.revision += 1;
+        true
+    }
+
     /// Finishes the running block when the program's output ends.
     ///
     /// # Arguments
@@ -298,6 +327,11 @@ impl BlockEngine {
     /// * `term` - The terminal.
     /// * `parser` - The parser.
     fn editor_ready<T: EventListener>(&mut self, term: &mut Term<T>, parser: &mut Parser) {
+        if self.submitted.take().is_some() && self.phase == Phase::Idle {
+            take_above_cursor(term, parser);
+            self.editing = true;
+            return;
+        }
         match self.phase {
             Phase::Starting => self.ready(term, parser),
             Phase::Running => {
@@ -339,8 +373,17 @@ impl BlockEngine {
             Phase::Idle => {}
         }
         let mut above = take_above_cursor(term, parser);
-        let echo = echo_lines(above.iter().rev(), &command);
-        above.truncate(above.len() - echo);
+        let command = match self.submitted.take() {
+            Some(text) => {
+                above.clear();
+                text
+            }
+            None => {
+                let echo = echo_lines(above.iter().rev(), &command);
+                above.truncate(above.len() - echo);
+                command
+            }
+        };
         self.pending.extend(above);
         clear_grid(term);
         self.push_background();
@@ -364,6 +407,7 @@ impl BlockEngine {
             Phase::Running => self.end(None, term, parser),
             Phase::Idle => {}
         }
+        let command = self.submitted.take().unwrap_or(command);
         let mut output = std::mem::take(&mut self.pending);
         output.extend(take_all(term, parser));
         let echo = echo_lines(output.iter(), &command);

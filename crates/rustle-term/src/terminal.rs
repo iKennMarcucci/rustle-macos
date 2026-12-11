@@ -872,6 +872,27 @@ impl Terminal {
             .filter(|text| !text.is_empty())
     }
 
+    /// Tells the block engine that the editor is sending a command, so the shell's echo is dropped.
+    ///
+    /// # Arguments
+    /// * `text` - The submitted text, used as the block header.
+    ///
+    /// # Returns
+    /// False when the shell is not idle with its line editor ready; nothing should be sent then.
+    pub fn submit(&mut self, text: &str) -> bool {
+        let Self {
+            engine,
+            term,
+            parser,
+            ..
+        } = self;
+        let accepted = engine
+            .as_mut()
+            .is_some_and(|engine| engine.submit(text, term, parser));
+        self.dirty |= accepted;
+        accepted
+    }
+
     /// Clears finished blocks, or scrollback and screen in a classic terminal, keeping the cursor line.
     pub fn clear_buffer(&mut self) {
         if let Some(engine) = self.engine.as_mut() {

@@ -181,6 +181,24 @@ __rustle_ready" ;;
     command clear "$@"
   }
 
+  __rustle_keys() {
+    local map
+    for map in emacs vi-insert; do
+      builtin bind -m "$map" '"\e[5998~": kill-whole-line'
+      builtin bind -m "$map" '"\e[5997~": quoted-insert'
+    done
+    builtin bind -m vi-command '"\e[5998~": "i\e[5998~"'
+  }
+
+  __rustle_run() {
+    local __rustle_text=
+    IFS= builtin read -r -d '' __rustle_text < "$1"
+    command rm -f -- "$1"
+    builtin history -s -- "$__rustle_text"
+    builtin set --
+    builtin eval "$__rustle_text"
+  }
+
   __rustle_install() {
     local us=$'\037' rs=$'\036' name REPLY
     while IFS= read -r name; do
@@ -198,6 +216,7 @@ __rustle_ready" ;;
     __rustle_trap_body "$__rustle_user_exit"
     __rustle_user_exit=$REPLY
     __rustle_wrap_prompt_command
+    __rustle_keys
     __rustle_mark R "bash $BASH_VERSION"
   }
 fi

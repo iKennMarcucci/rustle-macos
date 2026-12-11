@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,8 +11,8 @@ use rustle_core::color::Rgba;
 use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec};
 use rustle_shell::{
-    CommandIndex, Dialect, INTEGRATION_FILES, LaunchRequest, PathScanner, ShellKind, ShellMetadata,
-    analyze, launch,
+    CommandIndex, Delivery, Dialect, INTEGRATION_FILES, LaunchRequest, PathScanner, ShellKind,
+    ShellMetadata, analyze, deliver, launch, run_file, sanitize,
 };
 use rustle_term::{GridSize, Palette, SharedTerminal, Terminal};
 
@@ -53,6 +53,7 @@ struct Options<'a> {
     files: &'a [(&'a str, &'a str)],
     user_zdotdir: Option<&'a str>,
     env: &'a [(&'a str, &'a str)],
+    blocks: bool,
 }
 
 impl<'a> Options<'a> {
@@ -62,6 +63,7 @@ impl<'a> Options<'a> {
             files: &[],
             user_zdotdir: None,
             env: &[],
+            blocks: false,
         }
     }
 }
@@ -146,6 +148,9 @@ impl Shell {
             5000,
         );
         terminal.set_marker_nonce(NONCE);
+        if options.blocks {
+            terminal.start_shell_blocks();
+        }
         let terminal = SharedTerminal::new(terminal);
         let markers = Arc::new(Mutex::new(Vec::new()));
         let output_terminal = terminal.clone();
@@ -221,6 +226,39 @@ impl Shell {
     fn run(&mut self, command: &str) -> Vec<ShellMarker> {
         self.pty.write(format!("{command}\r").into_bytes());
         self.wait_prompt()
+    }
+
+    fn submit(&mut self, kind: ShellKind, text: &str) -> Vec<ShellMarker> {
+        let shown = sanitize(text);
+        assert!(
+            self.terminal.lock().submit(&shown),
+            "editor not ready for {text:?}"
+        );
+        let keys = match deliver(text, kind) {
+            Delivery::Keys(keys) => keys,
+            Delivery::File(body) => {
+                let path = self.path(&format!("run-{}", NEXT_DIR.fetch_add(1, Ordering::SeqCst)));
+                fs::write(&path, body).unwrap();
+                fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+                run_file(path.to_str().unwrap())
+            }
+        };
+        self.pty.write(keys);
+        self.wait_prompt()
+    }
+
+    fn last_block(&self) -> (String, Option<i32>, Vec<String>) {
+        let terminal = self.terminal.lock();
+        let block = terminal.blocks().last().unwrap();
+        (
+            block.info.command.clone(),
+            block.info.exit,
+            block
+                .lines
+                .iter()
+                .map(|line| line.text().to_string())
+                .collect(),
+        )
     }
 
     fn screen(&self) -> String {
@@ -554,6 +592,119 @@ fn bash_lint_knows_path_aliases_functions_and_builtins() {
     assert_eq!(lint(&shell, bash, "echo a # it's"), (Vec::new(), true));
     shell.run("alias gs='git status'; unalias ll; unset -f mkcd");
     assert_eq!(lint(&shell, bash, "gs; ll; mkcd x").0, vec!["ll", "mkcd"]);
+}
+
+fn check_submission(shell: &mut Shell, kind: ShellKind, text: &str, output: &[&str], exit: i32) {
+    let blocks = shell.terminal.lock().blocks().len();
+    let markers = shell.submit(kind, text);
+    let starts = kinds(&markers)
+        .iter()
+        .filter(|kind| matches!(kind, MarkerKind::CommandStart | MarkerKind::LateStart))
+        .count();
+    assert_eq!(starts, 1, "{text:?} gave {markers:?}");
+    assert_eq!(shell.terminal.lock().blocks().len(), blocks + 1, "{text:?}");
+    let (command, code, lines) = shell.last_block();
+    assert_eq!(command, sanitize(text));
+    assert_eq!(code, Some(exit), "{text:?}");
+    assert_eq!(lines, output, "{text:?}");
+}
+
+fn check_submissions(shell: &mut Shell, kind: ShellKind) {
+    let large = format!("x='{}'; echo ${{#x}}", "a".repeat(100_000));
+    let cases: &[(&str, &[&str], i32)] = &[
+        ("echo hi", &["hi"], 0),
+        ("x=\"a\tb\"; echo ${#x}", &["3"], 0),
+        (
+            "printf '<%s>' 'c$d' \"`echo e`\" \"$((1+1))\" \\$HOME",
+            &["<c$d><e><2><$HOME>"],
+            0,
+        ),
+        ("echo acción ñ 中文 😀", &["acción ñ 中文 😀"], 0),
+        ("echo one\necho two", &["one", "two"], 0),
+        ("cat <<EOF\nline $((1+1))\nEOF", &["line 2"], 0),
+        (
+            "cat <<-'EOF' | tr a-z A-Z\n\tkeep $x\n\tEOF",
+            &["KEEP $X"],
+            0,
+        ),
+        ("echo a \\\nb", &["a b"], 0),
+        ("echo 'x\x1b[201~y'", &["x[201~y"], 0),
+        (
+            "echo 'https://x.y/?a=1&b=2#c'",
+            &["https://x.y/?a=1&b=2#c"],
+            0,
+        ),
+        ("(exit 3)", &[], 3),
+        (
+            "if true; then\n  echo yes\nelse\n  echo no\nfi",
+            &["yes"],
+            0,
+        ),
+        (&large, &["100000"], 0),
+    ];
+    for (text, output, exit) in cases {
+        check_submission(shell, kind, text, output, *exit);
+    }
+    let markers = shell.submit(kind, "cd /tmp\npwd");
+    assert_eq!(payload(&markers, MarkerKind::State).unwrap(), "/tmp");
+    assert_eq!(shell.last_block().2, vec!["/tmp"]);
+
+    let blocks = shell.terminal.lock().blocks().len();
+    let markers = shell.submit(kind, "");
+    assert!(!kinds(&markers).contains(&MarkerKind::CommandStart));
+    assert_eq!(shell.terminal.lock().blocks().len(), blocks);
+    assert!(shell.terminal.lock().editing());
+
+    assert!(shell.terminal.lock().submit("sleep 0.3"));
+    shell.pty.write(match deliver("sleep 0.3", kind) {
+        Delivery::Keys(keys) => keys,
+        Delivery::File(_) => unreachable!(),
+    });
+    assert!(!shell.terminal.lock().submit("echo early"));
+    shell.wait_prompt();
+    check_submission(shell, kind, "echo after", &["after"], 0);
+}
+
+fn check_vi_mode(shell: &mut Shell, kind: ShellKind, enable: &str) {
+    check_submission(shell, kind, enable, &[], 0);
+    check_submission(shell, kind, "echo insert", &["insert"], 0);
+    shell.pty.write(b"\x1b".to_vec());
+    std::thread::sleep(Duration::from_millis(600));
+    check_submission(shell, kind, "echo command", &["command"], 0);
+}
+
+#[test]
+fn zsh_runs_editor_submissions_as_one_command_each() {
+    let rc = "autoload -Uz bracketed-paste-magic url-quote-magic\n\
+              zle -N bracketed-paste bracketed-paste-magic\n\
+              zle -N self-insert url-quote-magic\n";
+    let files = [("conf/.zshrc", rc)];
+    let mut options = Options::new("/bin/zsh");
+    options.files = &files;
+    options.user_zdotdir = Some("conf");
+    options.blocks = true;
+    let mut shell = Shell::start(options);
+    check_submissions(&mut shell, ShellKind::Zsh);
+    check_submission(&mut shell, ShellKind::Zsh, "bindkey -r '\\e[5999~'", &[], 0);
+    check_submission(&mut shell, ShellKind::Zsh, "echo rebound", &["rebound"], 0);
+    check_vi_mode(&mut shell, ShellKind::Zsh, "bindkey -v");
+}
+
+#[test]
+fn bash_runs_editor_submissions_as_one_command_each() {
+    let mut options = Options::new("/bin/bash");
+    options.blocks = true;
+    let mut shell = Shell::start(options);
+    check_submissions(&mut shell, ShellKind::Bash);
+    let runs: Vec<_> = fs::read_dir(&shell.dir.0)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("run-"))
+        .collect();
+    assert!(runs.is_empty(), "the run file was not removed");
+    let markers = shell.submit(ShellKind::Bash, "# only\n# comments");
+    assert!(!kinds(&markers).contains(&MarkerKind::CommandStart));
+    check_vi_mode(&mut shell, ShellKind::Bash, "set -o vi");
 }
 
 #[test]
