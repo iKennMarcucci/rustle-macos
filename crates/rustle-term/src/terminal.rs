@@ -11,7 +11,7 @@ use alacritty_terminal::vte::ansi::{Handler, Processor, StdSyncHandler};
 use crate::input::{self, Key, KeyModes, Modifiers, MouseModes};
 use crate::links::{LinkFinder, LinkKind};
 use crate::palette::{ColorResolver, Palette, to_rgb};
-use crate::snapshot::{self, Snapshot, line_to_viewport, viewport_to_line};
+use crate::snapshot::{self, LinkMarks, Snapshot, line_to_viewport, viewport_to_line};
 use crate::utf8::Utf8Carry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,12 +277,23 @@ impl Terminal {
         self.dirty = true;
     }
 
-    /// Builds what the renderer paints.
+    /// Builds what the renderer paints, with every visible link underlined.
+    ///
+    /// # Arguments
+    /// * `hover` - The cell under the mouse while ⌘ is held; its link takes the link color.
     ///
     /// # Returns
     /// The visible rows, cursor and selection.
-    pub fn snapshot(&self) -> Snapshot {
-        snapshot::build(&self.term, &self.palette)
+    pub fn snapshot(&mut self, hover: Option<ViewportPoint>) -> Snapshot {
+        let hovered = hover
+            .map(|point| self.grid_point(point))
+            .and_then(|point| self.links.link_at(&self.term, point))
+            .map(|link| (link.start, link.end));
+        let marks = LinkMarks {
+            visible: self.links.visible_links(&self.term),
+            hovered,
+        };
+        snapshot::build(&self.term, &self.palette, &marks)
     }
 
     /// Reads the modes that change input encoding and scrolling.

@@ -132,13 +132,14 @@ impl Focusable for TerminalPane {
 /// * `theme` - The active theme.
 ///
 /// # Returns
-/// ANSI colors, foreground, background and the accent cursor.
+/// ANSI colors, foreground, background, the accent cursor and the link color.
 pub fn palette(theme: &Theme) -> Palette {
     Palette {
         ansi: theme.ansi,
         foreground: theme.foreground,
         background: theme.background,
         cursor: theme.accent,
+        link: theme.link,
     }
 }
 
@@ -292,12 +293,12 @@ impl TerminalPane {
         self.ime.as_ref()
     }
 
-    /// Returns the link under the mouse while ⌘ is held.
+    /// Returns the cell under the mouse when it sits on a link and ⌘ is held.
     ///
     /// # Returns
-    /// The hovered link, if any.
-    pub(super) fn hovered_link(&self) -> Option<&Link> {
-        self.hovered_link.as_ref()
+    /// The hovered link cell, if any.
+    pub(super) fn link_hover(&self) -> Option<ViewportPoint> {
+        self.hovered_link.as_ref().and(self.mouse.hover)
     }
 
     /// Returns the frame statistics recorder.

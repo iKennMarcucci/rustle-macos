@@ -137,6 +137,40 @@ struct CellStyle {
     background: Option<Rgba>,
 }
 
+pub(crate) struct LinkMarks {
+    pub visible: Vec<(Point, Point)>,
+    pub hovered: Option<(Point, Point)>,
+}
+
+impl LinkMarks {
+    /// Underlines a link cell, and paints it in the link color when its link is hovered.
+    ///
+    /// # Arguments
+    /// * `style` - The resolved cell.
+    /// * `point` - The cell's grid point.
+    /// * `next` - Index of the first visible link not yet passed; cells arrive in reading order.
+    /// * `color` - The link color.
+    fn apply(&self, style: &mut CellStyle, point: Point, next: &mut usize, color: Rgba) {
+        while self.visible.get(*next).is_some_and(|range| range.1 < point) {
+            *next += 1;
+        }
+        let contains = |range: &(Point, Point)| range.0 <= point && point <= range.1;
+        let run = &mut style.run;
+        if self.hovered.as_ref().is_some_and(contains) {
+            run.color = color;
+            run.underline_color = color;
+            if run.underline == UnderlineStyle::None {
+                run.underline = UnderlineStyle::Single;
+            }
+        } else if run.underline == UnderlineStyle::None
+            && self.visible.get(*next).is_some_and(contains)
+        {
+            run.underline = UnderlineStyle::Single;
+            run.underline_color = run.color;
+        }
+    }
+}
+
 /// Resolves the colors and attributes of one cell.
 ///
 /// # Arguments
@@ -321,10 +355,15 @@ pub(crate) fn line_to_viewport(line: Line, display_offset: usize, rows: usize) -
 /// # Arguments
 /// * `term` - The terminal state.
 /// * `palette` - The theme palette.
+/// * `links` - Visible and hovered link cells.
 ///
 /// # Returns
 /// Rows of shaped-ready runs, cursor, selection and scroll state.
-pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Snapshot {
+pub(crate) fn build<T: EventListener>(
+    term: &Term<T>,
+    palette: &Palette,
+    links: &LinkMarks,
+) -> Snapshot {
     let resolver = ColorResolver {
         palette,
         overrides: term.colors(),
@@ -334,6 +373,7 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Snap
     let screen_lines = term.screen_lines();
     let columns = term.columns();
     let mut builders: Vec<RowBuilder> = (0..screen_lines).map(|_| RowBuilder::default()).collect();
+    let mut next_link = 0;
     for indexed in content.display_iter {
         let Some(row) = line_to_viewport(indexed.point.line, display_offset, screen_lines) else {
             continue;
@@ -346,7 +386,8 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Snap
             continue;
         }
         let column = u16::try_from(indexed.point.column.0).unwrap_or(u16::MAX);
-        let style = cell_style(cell, column, &resolver);
+        let mut style = cell_style(cell, column, &resolver);
+        links.apply(&mut style, indexed.point, &mut next_link, palette.link);
         builders[usize::from(row)].push(style, cell.flags.contains(Flags::HIDDEN));
     }
     let cursor = cursor_snapshot(term, &content.cursor, display_offset, &resolver);

@@ -65,8 +65,7 @@ pub struct Prepared {
     decorations: Vec<Decoration>,
     cursor: Option<CursorPaint>,
     ime: Option<ImePaint>,
-    link: Vec<Bounds<Pixels>>,
-    link_color: Hsla,
+    pointing: bool,
     selection_color: Hsla,
     thumb: Option<(Bounds<Pixels>, Hsla)>,
     stats: Option<(Bounds<Pixels>, PaintedText, Hsla)>,
@@ -181,32 +180,6 @@ fn shape_rows(
     (texts, drawn, decorations)
 }
 
-/// Computes the rectangles under a link, one per row it spans.
-///
-/// # Arguments
-/// * `link` - The hovered link.
-/// * `layout` - The pane layout.
-///
-/// # Returns
-/// The underline rectangles.
-fn link_bounds(link: &rustle_term::Link, layout: &PaneLayout) -> Vec<Bounds<Pixels>> {
-    (link.start.row..=link.end.row)
-        .map(|row| {
-            let first = if row == link.start.row {
-                link.start.column
-            } else {
-                0
-            };
-            let last = if row == link.end.row {
-                link.end.column
-            } else {
-                layout.columns - 1
-            };
-            layout.cell_bounds(row, first, last.saturating_sub(first) + 1)
-        })
-        .collect()
-}
-
 /// Computes the scrollback position indicator.
 ///
 /// # Arguments
@@ -276,7 +249,8 @@ impl Element for TerminalElement {
         self.pane.update(cx, |pane, cx| pane.set_layout(layout, cx));
         let theme = cx.theme().clone();
         let pane = self.pane.read(cx);
-        let snapshot = pane.terminal().lock().snapshot();
+        let link_hover = pane.link_hover();
+        let snapshot = pane.terminal().lock().snapshot(link_hover);
         let focused = pane.focus().is_focused(window) && window.is_window_active();
         let (texts, drawn, decorations) = shape_rows(&snapshot, &layout, window);
         let ime = pane.ime().cloned();
@@ -328,10 +302,6 @@ impl Element for TerminalElement {
                 text: PaintedText { origin, line },
             }
         });
-        let link = pane
-            .hovered_link()
-            .map(|link| link_bounds(link, &layout))
-            .unwrap_or_default();
         let thumb =
             scroll_thumb(&snapshot, &layout).map(|bounds| (bounds, theme.text.tertiary.hsla()));
         let stats = settings.show_stats.then(|| {
@@ -374,8 +344,7 @@ impl Element for TerminalElement {
             decorations,
             cursor,
             ime,
-            link,
-            link_color: theme.link.hsla(),
+            pointing: link_hover.is_some(),
             selection_color: theme.selection.hsla(),
             thumb,
             stats,
@@ -397,10 +366,10 @@ impl Element for TerminalElement {
         let cell_height = layout.metrics.height;
         self.register_input(prepared, window, cx);
         self.register_mouse(&prepared.hitbox, window);
-        let cursor_style = if prepared.link.is_empty() {
-            CursorStyle::IBeam
-        } else {
+        let cursor_style = if prepared.pointing {
             CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
         };
         window.set_cursor_style(cursor_style, &prepared.hitbox);
         window.paint_quad(fill(bounds, prepared.snapshot.background.hsla()));
@@ -426,18 +395,6 @@ impl Element for TerminalElement {
             }
             for decoration in &prepared.decorations {
                 paint_decoration(decoration, cell_height, window);
-            }
-            for rect in &prepared.link {
-                let origin = point(rect.left(), rect.top() + cell_height * UNDERLINE_POSITION);
-                window.paint_underline(
-                    origin,
-                    rect.size.width,
-                    &UnderlineStyle {
-                        thickness: px(DECORATION_THICKNESS),
-                        color: Some(prepared.link_color),
-                        wavy: false,
-                    },
-                );
             }
             if let Some(cursor) = &prepared.cursor {
                 paint_cursor(cursor, cell_height, window, cx);

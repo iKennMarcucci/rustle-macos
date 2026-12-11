@@ -14,6 +14,7 @@ pub struct Palette {
     pub foreground: Rgba,
     pub background: Rgba,
     pub cursor: Rgba,
+    pub link: Rgba,
 }
 
 impl Palette {
@@ -211,6 +212,7 @@ mod tests {
             foreground: Rgba::from_hex(0xE8EAED),
             background: Rgba::from_hex(0x0A0C0F),
             cursor: Rgba::from_hex(0x1597C1),
+            link: Rgba::from_hex(0x3DB6E0),
         }
     }
 

@@ -1,11 +1,12 @@
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Boundary, Direction, Point};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 
 const URL_PATTERN: &str = "(?:https?://|ftp://|file://|mailto:|ssh://|git://|gemini://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s{}\\^⟨⟩`\\\\]+";
 const TRAILING_PUNCTUATION: &[char] = &['.', ',', ':', ';', '!', '?', '\'', '"'];
 const MAX_HYPERLINK_CELLS: usize = 4096;
+const MAX_SEARCH_LINES: i32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
@@ -37,6 +38,53 @@ impl LinkFinder {
     /// The link target and its cell range, or `None`.
     pub fn link_at<T>(&mut self, term: &Term<T>, point: Point) -> Option<GridLink> {
         hyperlink_at(term, point).or_else(|| self.url_at(term, point))
+    }
+
+    /// Finds the cells of every link shown in the viewport, for underlining.
+    ///
+    /// # Arguments
+    /// * `term` - The terminal state.
+    ///
+    /// # Returns
+    /// Inclusive grid ranges in reading order, overlaps merged.
+    pub fn visible_links<T>(&mut self, term: &Term<T>) -> Vec<(Point, Point)> {
+        let top = Line(-i32::try_from(term.grid().display_offset()).unwrap_or(i32::MAX));
+        let bottom = top + i32::try_from(term.screen_lines()).unwrap_or(i32::MAX) - 1;
+        let mut ranges = self.visible_urls(term, top, bottom);
+        ranges.extend(visible_hyperlinks(term, top, bottom));
+        merge_ranges(ranges)
+    }
+
+    /// Finds the URLs whose text reaches into the viewport.
+    ///
+    /// # Arguments
+    /// * `term` - The terminal state.
+    /// * `top` - First visible line.
+    /// * `bottom` - Last visible line.
+    ///
+    /// # Returns
+    /// The URL ranges, trailing punctuation excluded.
+    fn visible_urls<T>(&mut self, term: &Term<T>, top: Line, bottom: Line) -> Vec<(Point, Point)> {
+        if self.regex.is_none() {
+            self.regex = RegexSearch::new(URL_PATTERN).ok();
+        }
+        let Some(regex) = self.regex.as_mut() else {
+            return Vec::new();
+        };
+        let mut start = term.line_search_left(Point::new(top, Column(0)));
+        let mut end = term.line_search_right(Point::new(bottom, term.last_column()));
+        start.line = start.line.max(top - MAX_SEARCH_LINES);
+        end.line = end.line.min(bottom + MAX_SEARCH_LINES);
+        RegexIter::new(start, end, Direction::Right, term, regex)
+            .skip_while(|found| found.end().line < top)
+            .take_while(|found| found.start().line <= bottom)
+            .map(|found| {
+                let (start, end) = (*found.start(), *found.end());
+                let text = term.bounds_to_string(start, end);
+                let trimmed = text.chars().count() - trim_url(&text).chars().count();
+                (start, end.sub(term, Boundary::Grid, trimmed))
+            })
+            .collect()
     }
 
     /// Finds a URL written in the logical line under a point.
@@ -94,6 +142,57 @@ pub(crate) fn trim_url(url: &str) -> &str {
             return trimmed;
         }
     }
+}
+
+/// Finds the runs of visible cells that carry the same OSC 8 hyperlink.
+///
+/// # Arguments
+/// * `term` - The terminal state.
+/// * `top` - First visible line.
+/// * `bottom` - Last visible line.
+///
+/// # Returns
+/// One range per run, in reading order.
+fn visible_hyperlinks<T>(term: &Term<T>, top: Line, bottom: Line) -> Vec<(Point, Point)> {
+    let grid = term.grid();
+    let mut ranges = Vec::new();
+    let mut open: Option<(alacritty_terminal::term::cell::Hyperlink, Point, Point)> = None;
+    for line in top.0..=bottom.0 {
+        for column in 0..term.columns() {
+            let point = Point::new(Line(line), Column(column));
+            let link = grid[point].hyperlink();
+            match (&mut open, link) {
+                (Some((current, _, end)), Some(link)) if *current == link => *end = point,
+                (_, link) => {
+                    if let Some((_, start, end)) = open.take() {
+                        ranges.push((start, end));
+                    }
+                    open = link.map(|link| (link, point, point));
+                }
+            }
+        }
+    }
+    ranges.extend(open.map(|(_, start, end)| (start, end)));
+    ranges
+}
+
+/// Sorts ranges and joins the ones that overlap or touch.
+///
+/// # Arguments
+/// * `ranges` - Inclusive grid ranges.
+///
+/// # Returns
+/// Disjoint ranges in reading order.
+fn merge_ranges(mut ranges: Vec<(Point, Point)>) -> Vec<(Point, Point)> {
+    ranges.sort_by_key(|range| range.0);
+    let mut merged: Vec<(Point, Point)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// Finds the OSC 8 hyperlink under a point and the cells it spans.
