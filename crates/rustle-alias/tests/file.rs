@@ -227,6 +227,39 @@ fn descriptions_come_from_the_comment_right_above_and_never_from_the_header() {
 }
 
 #[test]
+fn a_comment_never_becomes_the_description_of_an_alias_written_below_it() {
+    let mut appended = AliasFile::parse("# Rustle aliases.\n");
+    appended
+        .upsert(None, alias("rok", "echo ok", None))
+        .unwrap();
+    let text = appended.serialize();
+    assert_eq!(text, "# Rustle aliases.\n\nalias rok='echo ok'\n");
+    assert_eq!(names(&AliasFile::parse(&text)), [("rok", "echo ok", None)]);
+
+    let mut described = AliasFile::parse("# note\n");
+    described
+        .upsert(None, alias("a", "b", Some("does a")))
+        .unwrap();
+    assert_eq!(described.serialize(), "# note\n# does a\nalias a='b'\n");
+
+    let mut edited = AliasFile::parse("# note\n# old\nalias a='b'\n");
+    edited.upsert(Some("a"), alias("a", "b", None)).unwrap();
+    let text = edited.serialize();
+    assert_eq!(text, "# note\n\nalias a='b'\n");
+    assert_eq!(names(&AliasFile::parse(&text)), [("a", "b", None)]);
+
+    let mut removed = AliasFile::parse("# note\n# d\nalias a='b'\nalias c='d'\n");
+    assert!(removed.remove("a"));
+    let text = removed.serialize();
+    assert_eq!(text, "# note\n\nalias c='d'\n");
+    assert_eq!(names(&AliasFile::parse(&text)), [("c", "d", None)]);
+
+    let mut plain = AliasFile::parse("alias a='b'\nalias c='d'\n");
+    assert!(plain.remove("a"));
+    assert_eq!(plain.serialize(), "alias c='d'\n");
+}
+
+#[test]
 fn the_last_definition_wins_and_earlier_ones_stay_raw() {
     let text = "# first\nalias x='one'\nalias y='keep'\n# second\nalias x='two'\n";
     let mut file = AliasFile::parse(text);

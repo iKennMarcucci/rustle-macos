@@ -1,10 +1,13 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, Global};
-use rustle_alias::{Alias, FsError, load};
+use rustle_alias::{
+    Alias, AliasFs, FsError, RcState, RcStatus, RcTarget, load, rc_status, rc_targets,
+};
 use rustle_editor::complete::{CommandEntry, Commands, Kind};
-use rustle_pty::home_dir;
+use rustle_pty::{home_dir, user_shell};
 use rustle_shell::ShellMetadata;
 use rustle_store::FileAliasFs;
 
@@ -90,6 +93,65 @@ impl AliasBook {
         })
         .detach();
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RcEntry {
+    pub target: RcTarget,
+    pub status: Result<RcStatus, FsError>,
+}
+
+impl RcEntry {
+    /// Returns the file's state when it could be read.
+    ///
+    /// # Returns
+    /// The state, or `None` after a read error.
+    pub fn state(&self) -> Option<RcState> {
+        self.status.as_ref().ok().map(|status| status.state)
+    }
+}
+
+/// Returns the user's own `ZDOTDIR`, ignoring an empty value.
+///
+/// # Returns
+/// The folder zsh reads `.zshrc` from, when it is not the home folder.
+pub fn user_zdotdir() -> Option<PathBuf> {
+    std::env::var_os("ZDOTDIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Tells whether the user's login shell is bash.
+///
+/// # Returns
+/// True when the passwd entry names a shell called `bash`.
+pub fn bash_login() -> bool {
+    user_shell().file_name().is_some_and(|name| name == "bash")
+}
+
+/// Reads the startup files to offer and how each one loads the alias file.
+///
+/// # Arguments
+/// * `fs` - The file system.
+/// * `home` - The home folder.
+/// * `zdotdir` - The user's `ZDOTDIR`, when set.
+/// * `bash_login` - Whether the login shell is bash.
+///
+/// # Returns
+/// One entry per file, zsh first, each with its state or its read error.
+pub fn read_rc(
+    fs: &dyn AliasFs,
+    home: &Path,
+    zdotdir: Option<&Path>,
+    bash_login: bool,
+) -> Vec<RcEntry> {
+    rc_targets(fs, home, zdotdir, bash_login)
+        .into_iter()
+        .map(|target| RcEntry {
+            status: rc_status(fs, &target),
+            target,
+        })
+        .collect()
 }
 
 /// Installs the alias snapshot and reads the alias file for the first time.

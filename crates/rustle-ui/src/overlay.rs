@@ -241,6 +241,7 @@ pub struct Modal {
     id: ElementId,
     title: SharedString,
     body: SharedString,
+    content: Option<AnyElement>,
     actions: Vec<AnyElement>,
     focus: Option<FocusHandle>,
     on_dismiss: ActionHandler,
@@ -267,10 +268,23 @@ impl Modal {
             id: id.into(),
             title: title.into(),
             body: body.into(),
+            content: None,
             actions: Vec::new(),
             focus: None,
             on_dismiss: Rc::new(on_dismiss),
         }
+    }
+
+    /// Puts extra content between the explanation and the buttons.
+    ///
+    /// # Arguments
+    /// * `content` - Any element, such as a code block or switches.
+    ///
+    /// # Returns
+    /// The dialog.
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
     }
 
     /// Adds an action button to the footer, right-aligned in insertion order.
@@ -332,6 +346,7 @@ impl RenderOnce for Modal {
                     .text_color(theme.text.secondary.hsla())
                     .child(self.body),
             )
+            .children(self.content)
             .child(
                 div()
                     .flex()

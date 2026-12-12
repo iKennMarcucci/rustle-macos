@@ -155,16 +155,21 @@ impl AliasFile {
             original: None,
         };
         let existing = previous.and_then(|name| self.position(name));
-        match existing {
-            Some(index) => self.lines[index] = Line::Alias(entry),
+        let index = match existing {
+            Some(index) => {
+                self.lines[index] = Line::Alias(entry);
+                index
+            }
             None => {
                 if self.lines.is_empty() {
                     self.lines.push(Line::Raw(HEADER.to_string()));
                     self.lines.push(Line::Raw(String::new()));
                 }
                 self.lines.push(Line::Alias(entry));
+                self.lines.len() - 1
             }
-        }
+        };
+        self.keep_apart(index);
         Ok(())
     }
 
@@ -180,7 +185,26 @@ impl AliasFile {
             return false;
         };
         self.lines.remove(index);
+        self.keep_apart(index);
         true
+    }
+
+    /// Puts a blank line between a comment and an alias without a description, so the comment never becomes one.
+    ///
+    /// # Arguments
+    /// * `index` - The line to check.
+    fn keep_apart(&mut self, index: usize) {
+        let bare = matches!(
+            self.lines.get(index),
+            Some(Line::Alias(entry)) if entry.alias.description.is_none()
+        );
+        let comment_above = index
+            .checked_sub(1)
+            .and_then(|above| self.lines.get(above))
+            .is_some_and(|line| matches!(line, Line::Raw(text) if comment_text(text).is_some()));
+        if bare && comment_above {
+            self.lines.insert(index, Line::Raw(String::new()));
+        }
     }
 
     /// Finds the line of a managed alias.

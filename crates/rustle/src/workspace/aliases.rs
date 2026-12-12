@@ -23,7 +23,8 @@ use rustle_ui::state::{ToHsla, UiExt};
 
 use super::Workspace;
 use super::history::{folded_contains, section};
-use crate::aliases::AliasBook;
+use super::rc::{RcPanel, read_user_rc, should_offer};
+use crate::aliases::{AliasBook, RcEntry};
 
 const FORM_CONTEXT: &str = "AliasForm";
 const SHELL_FOLD_AT: usize = 20;
@@ -151,6 +152,7 @@ pub(super) struct AliasTab {
     failure: Option<Failure>,
     saving: bool,
     retired: Vec<Alias>,
+    rc: RcPanel,
 }
 
 impl AliasTab {
@@ -171,7 +173,41 @@ impl AliasTab {
             failure: None,
             saving: false,
             retired: Vec::new(),
+            rc: RcPanel::default(),
         }
+    }
+
+    /// Returns the startup files and the dialog that edits them.
+    ///
+    /// # Returns
+    /// The panel.
+    pub(super) fn rc(&self) -> &RcPanel {
+        &self.rc
+    }
+
+    /// Returns the startup files and the dialog that edits them, to change.
+    ///
+    /// # Returns
+    /// The panel.
+    pub(super) fn rc_mut(&mut self) -> &mut RcPanel {
+        &mut self.rc
+    }
+
+    /// Returns the handle the tab's dialogs focus to receive Escape.
+    ///
+    /// # Returns
+    /// A clone of the handle.
+    pub(super) fn modal_focus(&self) -> FocusHandle {
+        self.modal_focus.clone()
+    }
+
+    /// Focuses the dialogs' handle so Escape reaches the open dialog.
+    ///
+    /// # Arguments
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    pub(super) fn focus_modal(&self, window: &mut Window, cx: &mut App) {
+        self.modal_focus.focus(window, cx);
     }
 
     /// Tells whether the form replaces the list.
@@ -636,12 +672,12 @@ impl Workspace {
         let home = home_dir();
         let job = change.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let (result, rc) = cx
                 .background_executor()
-                .spawn(async move { run_change(&job, &home) })
+                .spawn(async move { (run_change(&job, &home), read_user_rc()) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.alias_change_done(change, result, window, cx)
+                this.alias_change_done(change, result, rc, window, cx)
             })
             .ok();
         })
@@ -653,19 +689,24 @@ impl Workspace {
     /// # Arguments
     /// * `change` - The save or delete.
     /// * `result` - The aliases afterwards, or the error.
+    /// * `rc` - The startup files read after the write.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     fn alias_change_done(
         &mut self,
         change: Change,
         result: Result<Vec<Alias>, SaveError>,
+        rc: Vec<RcEntry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.aliases.saving = false;
+        self.aliases.rc.set_entries(rc);
         match result {
             Ok(aliases) => {
                 let before = AliasBook::aliases(cx);
+                let offer = matches!(change, Change::Save { .. })
+                    && should_offer(before.len(), aliases.len(), self.aliases.rc.entries());
                 self.aliases.retired.extend(
                     before
                         .iter()
@@ -676,6 +717,9 @@ impl Workspace {
                 self.aliases.failure = None;
                 if self.aliases.form.is_some() {
                     self.close_alias_form(window, cx);
+                }
+                if offer {
+                    self.open_rc_dialog(true, window, cx);
                 }
             }
             Err(SaveError::Invalid(problems)) => {
@@ -918,6 +962,7 @@ impl Workspace {
         if let Some(confirm) = self.aliases.confirm.clone() {
             overlays.push(self.render_alias_confirm(&confirm, cx));
         }
+        overlays.extend(self.render_rc_dialog(cx));
         overlays
     }
 
@@ -1050,6 +1095,7 @@ impl Workspace {
                 .flex_col()
                 .children(banner)
                 .child(self.render_empty_state(cx))
+                .child(self.render_rc_footer(cx))
                 .into_any_element();
         }
         let managed_rows: Vec<AnyElement> = managed_matches(&managed, &query)
@@ -1104,6 +1150,7 @@ impl Workspace {
                         )
                     }),
             )
+            .child(self.render_rc_footer(cx))
             .into_any_element()
     }
 

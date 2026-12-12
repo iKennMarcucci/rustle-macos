@@ -242,6 +242,17 @@ pub enum Text {
     AliasCommandTooLong,
     AliasOneLine,
     AliasDescriptionTooLong,
+    OtherTerminals,
+    SetUp,
+    RcTitle,
+    RcBody,
+    Apply,
+    NotNow,
+    RcAddedByYou,
+    RcCreatesFile,
+    CopyLine,
+    RcEditFailed,
+    RcUpdated,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -409,7 +420,7 @@ fn english(key: Text) -> &'static str {
         Text::ResetAllData => "Reset and Remove All Data…",
         Text::ResetTitle => "Remove all of Rustle's data?",
         Text::ResetBody => {
-            "Rustle closes every session, removes its session history, settings and logs from this Mac, and quits. macOS may keep local Time Machine snapshots for up to about 24 hours."
+            "Rustle closes every session, removes its session history, settings, aliases and logs from this Mac, takes its line out of your shell's startup files, and quits. macOS may keep local Time Machine snapshots for up to about 24 hours."
         }
         Text::ResetConfirm => "Remove and Quit",
         Text::NothingToRemove => "Nothing to remove",
@@ -444,6 +455,21 @@ fn english(key: Text) -> &'static str {
         Text::AliasCommandTooLong => "Use at most 4096 characters",
         Text::AliasOneLine => "Use a single line",
         Text::AliasDescriptionTooLong => "Use at most 200 characters",
+        Text::OtherTerminals => "Other terminals",
+        Text::SetUp => "Set up…",
+        Text::RcTitle => "Use your aliases in other terminals",
+        Text::RcBody => {
+            "Rustle adds this line at the end of your shell's startup file, so Terminal, iTerm and other apps load aliases.sh too. Turn a file off to take the line out."
+        }
+        Text::Apply => "Apply",
+        Text::NotNow => "Not now",
+        Text::RcAddedByYou => "Added by you; Rustle leaves it alone",
+        Text::RcCreatesFile => "The file will be created",
+        Text::CopyLine => "Copy line",
+        Text::RcEditFailed => {
+            "Rustle couldn't change this file. Copy the line and paste it at the end yourself."
+        }
+        Text::RcUpdated => "Startup files updated",
     }
 }
 
@@ -599,7 +625,7 @@ fn spanish(key: Text) -> &'static str {
         Text::ResetAllData => "Restablecer y borrar todos los datos…",
         Text::ResetTitle => "¿Borrar todos los datos de Rustle?",
         Text::ResetBody => {
-            "Rustle cierra todas las sesiones, borra de este Mac su historial de sesiones, sus ajustes y sus registros, y se cierra. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
+            "Rustle cierra todas las sesiones, borra de este Mac su historial de sesiones, sus ajustes, sus alias y sus registros, quita su línea de los archivos de inicio de tu shell y se cierra. macOS puede conservar instantáneas locales de Time Machine hasta unas 24 horas."
         }
         Text::ResetConfirm => "Borrar y salir",
         Text::NothingToRemove => "No hay nada que borrar",
@@ -634,6 +660,21 @@ fn spanish(key: Text) -> &'static str {
         Text::AliasCommandTooLong => "Usa como máximo 4096 caracteres",
         Text::AliasOneLine => "Usa una sola línea",
         Text::AliasDescriptionTooLong => "Usa como máximo 200 caracteres",
+        Text::OtherTerminals => "Otras terminales",
+        Text::SetUp => "Configurar…",
+        Text::RcTitle => "Usa tus alias en otras terminales",
+        Text::RcBody => {
+            "Rustle añade esta línea al final del archivo de inicio de tu shell, para que Terminal, iTerm y otras apps también carguen aliases.sh. Desactiva un archivo para quitar la línea."
+        }
+        Text::Apply => "Aplicar",
+        Text::NotNow => "Ahora no",
+        Text::RcAddedByYou => "Añadida por ti; Rustle no la toca",
+        Text::RcCreatesFile => "Se creará el archivo",
+        Text::CopyLine => "Copiar línea",
+        Text::RcEditFailed => {
+            "Rustle no pudo cambiar este archivo. Copia la línea y pégala al final tú mismo."
+        }
+        Text::RcUpdated => "Archivos de inicio actualizados",
     }
 }
 

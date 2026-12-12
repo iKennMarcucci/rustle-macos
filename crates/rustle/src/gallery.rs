@@ -7,7 +7,7 @@ use gpui::{
 use rustle_core::color::Rgba;
 use rustle_core::format;
 use rustle_core::i18n::{Language, LanguagePreference, Text};
-use rustle_core::metrics::{font_size, font_weight, radius, spacing};
+use rustle_core::metrics::{font_size, font_weight, radius, spacing, terminal_font};
 use rustle_core::theme::{Theme, ThemeMode};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::field::{Field, FieldMessage};
@@ -932,6 +932,17 @@ impl Render for Gallery {
             .at(position)
         });
         let modal = self.modal_open.then(|| {
+            let theme = cx.theme().clone();
+            let sample = div()
+                .p(px(spacing::S8))
+                .rounded(px(radius::CONTROL))
+                .bg(theme.surface[1].hsla())
+                .border_1()
+                .border_color(theme.border.subtle.hsla())
+                .font_family(terminal_font::FAMILY)
+                .text_size(px(font_size::XS))
+                .text_color(theme.text.primary.hsla())
+                .child("rm -rf ~/Library/Caches/example");
             let close = cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx));
             let cancel = cx.listener(|this, _, window, cx| this.close_modal(window, cx));
             let confirm = cx.listener(|this, _, window, cx| {
@@ -945,6 +956,7 @@ impl Render for Gallery {
                 move |window, cx| close(&(), window, cx),
             )
             .focus(self.modal_focus.clone())
+            .content(sample)
             .action(Button::new("modal-cancel", cx.tr(Text::Cancel)).on_click(cancel))
             .action(
                 Button::new("modal-confirm", cx.tr(Text::Delete))

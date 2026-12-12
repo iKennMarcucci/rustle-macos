@@ -685,7 +685,7 @@ impl Workspace {
                 .spawn(async move { purge::purge_home() })
                 .await;
             this.update(cx, |this, cx| {
-                if report.failed.is_empty() {
+                if !report.failed() {
                     cx.quit();
                     return;
                 }

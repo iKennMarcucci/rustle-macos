@@ -1,5 +1,6 @@
 mod aliases;
 mod history;
+mod rc;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -297,9 +298,12 @@ impl Workspace {
             cx.observe_window_appearance(window, |_, window, cx| {
                 set_system_appearance(cx, appearance_of(window.appearance()));
             }),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 if window.is_window_active() {
                     AliasBook::reload(cx);
+                    if this.tab == SidebarTab::Alias {
+                        this.refresh_rc(cx);
+                    }
                 }
             }),
             cx.observe_global::<UiState>(|this: &mut Self, cx| {
@@ -894,6 +898,7 @@ impl Workspace {
         self.tab = tab;
         if tab == SidebarTab::Alias {
             AliasBook::reload(cx);
+            self.refresh_rc(cx);
         }
         if !self.sidebar_open {
             self.toggle_sidebar(cx);

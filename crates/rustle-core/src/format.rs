@@ -223,6 +223,52 @@ pub fn alias_replaces_shell_alias(language: Language, name: &str) -> String {
     }
 }
 
+/// Reports a startup file the purge took Rustle's line out of.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `path` - The startup file.
+///
+/// # Returns
+/// The line.
+pub fn rc_line_removed(language: Language, path: &str) -> String {
+    match language {
+        Language::En => format!("Removed Rustle's line from {path}"),
+        Language::Es => format!("Se quitó la línea de Rustle de {path}"),
+    }
+}
+
+/// Reports a startup file whose own line the purge left alone.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `path` - The startup file.
+///
+/// # Returns
+/// The line.
+pub fn rc_line_kept(language: Language, path: &str) -> String {
+    match language {
+        Language::En => format!("Left your own line in {path}"),
+        Language::Es => format!("Se dejó tu propia línea en {path}"),
+    }
+}
+
+/// Reports a startup file the purge could not edit.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `path` - The startup file.
+/// * `reason` - The system's error.
+///
+/// # Returns
+/// The line.
+pub fn rc_line_not_removed(language: Language, path: &str, reason: &str) -> String {
+    match language {
+        Language::En => format!("Couldn't remove Rustle's line from {path}: {reason}"),
+        Language::Es => format!("No se pudo quitar la línea de Rustle de {path}: {reason}"),
+    }
+}
+
 /// Reports a path the purge removed.
 ///
 /// # Arguments
