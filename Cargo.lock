@@ -3974,6 +3974,9 @@ dependencies = [
 [[package]]
 name = "rustle-jobs"
 version = "0.0.0"
+dependencies = [
+ "rustle-core",
+]
 
 [[package]]
 name = "rustle-macos"
