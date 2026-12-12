@@ -109,6 +109,26 @@ impl BlockEngine {
         }
     }
 
+    /// Creates an idle engine that shows stored blocks as finished ones.
+    ///
+    /// # Arguments
+    /// * `blocks` - The blocks, oldest first.
+    /// * `limits` - Live history bounds.
+    ///
+    /// # Returns
+    /// The engine, with nothing running.
+    pub fn stored(blocks: Vec<Block>, limits: Limits) -> Self {
+        let mut engine = Self::integrated(limits);
+        engine.phase = Phase::Idle;
+        for mut block in blocks {
+            block.info.id = BlockId(engine.next_id);
+            engine.next_id += 1;
+            engine.blocks.push(block);
+        }
+        engine.revision += 1;
+        engine
+    }
+
     /// Creates an engine whose single block lasts as long as the process.
     ///
     /// # Arguments

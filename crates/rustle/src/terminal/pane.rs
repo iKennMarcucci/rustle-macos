@@ -381,6 +381,29 @@ impl TerminalPane {
         pane
     }
 
+    /// Creates a pane that shows a stored run's output and runs nothing.
+    ///
+    /// # Arguments
+    /// * `terminal` - The terminal holding the run's blocks.
+    /// * `name` - The job's name, shown as the pane's title.
+    /// * `window` - The window hosting the pane.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The pane; keys typed into it go nowhere.
+    pub fn for_log(
+        terminal: SharedTerminal,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pane = Self::build(terminal, None, window, cx);
+        pane.run = true;
+        pane.status = PaneStatus::Exited(0);
+        pane.shell = name.to_string();
+        pane
+    }
+
     /// Creates a pane over a terminal.
     ///
     /// # Arguments

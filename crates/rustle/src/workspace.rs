@@ -4,6 +4,7 @@ mod job_form;
 mod jobs;
 mod play;
 mod rc;
+mod run_history;
 mod runs;
 
 use std::path::PathBuf;
@@ -351,7 +352,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         workspace.watch_store(opened, cx);
-        JobCenter::reload(cx);
+        JobCenter::start(cx);
         workspace.new_session(false, window, cx);
         let entity = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {

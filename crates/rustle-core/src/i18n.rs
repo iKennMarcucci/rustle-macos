@@ -320,6 +320,22 @@ pub enum Text {
     DeleteRunningJobBody,
     EnvNotCaptured,
     RunStartFailed,
+    RunHistory,
+    ClearRuns,
+    ClearRunsTitle,
+    DeleteRunTitle,
+    DeleteRunBody,
+    RunDeleteFailed,
+    RunLogFailed,
+    RunOptions,
+    TriggerManual,
+    TriggerScheduled,
+    SkipClosed,
+    SkipAsleep,
+    SkipBusy,
+    OutputNotKept,
+    OutputMissing,
+    StepNotRun,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -608,6 +624,22 @@ fn english(key: Text) -> &'static str {
             "Rustle couldn't read your shell's environment, so this run uses Rustle's own."
         }
         Text::RunStartFailed => "Could not start the job",
+        Text::RunHistory => "History",
+        Text::ClearRuns => "Clear…",
+        Text::ClearRunsTitle => "Clear this job's history?",
+        Text::DeleteRunTitle => "Delete this run?",
+        Text::DeleteRunBody => "Rustle removes this run and its output from this Mac.",
+        Text::RunDeleteFailed => "Couldn't delete from the run history",
+        Text::RunLogFailed => "Couldn't open this run's log",
+        Text::RunOptions => "Run options",
+        Text::TriggerManual => "Manual",
+        Text::TriggerScheduled => "Scheduled",
+        Text::SkipClosed => "Rustle was closed",
+        Text::SkipAsleep => "The Mac was asleep",
+        Text::SkipBusy => "The previous run was still going",
+        Text::OutputNotKept => "Earlier output was not kept: this run reached its 10 MB limit",
+        Text::OutputMissing => "No output was kept for this step",
+        Text::StepNotRun => "This step did not run",
     }
 }
 
@@ -884,6 +916,24 @@ fn spanish(key: Text) -> &'static str {
             "Rustle no pudo leer el entorno de tu shell; esta ejecución usa el de Rustle."
         }
         Text::RunStartFailed => "No se pudo iniciar la tarea",
+        Text::RunHistory => "Historial",
+        Text::ClearRuns => "Borrar…",
+        Text::ClearRunsTitle => "¿Borrar el historial de esta tarea?",
+        Text::DeleteRunTitle => "¿Borrar esta ejecución?",
+        Text::DeleteRunBody => "Rustle borra de este Mac esta ejecución y su salida.",
+        Text::RunDeleteFailed => "No se pudo borrar del historial de ejecuciones",
+        Text::RunLogFailed => "No se pudo abrir el registro de esta ejecución",
+        Text::RunOptions => "Opciones de la ejecución",
+        Text::TriggerManual => "Manual",
+        Text::TriggerScheduled => "Programada",
+        Text::SkipClosed => "Rustle estaba cerrado",
+        Text::SkipAsleep => "El Mac estaba en reposo",
+        Text::SkipBusy => "La ejecución anterior seguía en marcha",
+        Text::OutputNotKept => {
+            "La salida anterior no se guardó: esta ejecución llegó a su límite de 10 MB"
+        }
+        Text::OutputMissing => "No se guardó la salida de este paso",
+        Text::StepNotRun => "Este paso no se ejecutó",
     }
 }
 

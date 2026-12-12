@@ -402,6 +402,58 @@ pub fn delete_all_body(language: Language, sessions: usize, bytes: u64) -> Strin
     }
 }
 
+/// Explains what clearing a job's run history removes.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `runs` - How many finished runs there are.
+/// * `bytes` - Their size.
+/// * `running` - True when a run of the job is in progress.
+///
+/// # Returns
+/// The confirmation text.
+pub fn clear_runs_body(language: Language, runs: usize, bytes: u64, running: bool) -> String {
+    let total = size(language, bytes);
+    let body = match (language, runs) {
+        (Language::En, 1) => {
+            format!("Rustle removes 1 run and its output ({total}) from this Mac.")
+        }
+        (Language::En, _) => {
+            format!("Rustle removes {runs} runs and their output ({total}) from this Mac.")
+        }
+        (Language::Es, 1) => format!("Rustle borra de este Mac 1 ejecución y su salida ({total})."),
+        (Language::Es, _) => {
+            format!("Rustle borra de este Mac {runs} ejecuciones y su salida ({total}).")
+        }
+    };
+    if !running {
+        return body;
+    }
+    match language {
+        Language::En => format!("{body} The run in progress stays."),
+        Language::Es => format!("{body} La ejecución en marcha se mantiene."),
+    }
+}
+
+/// Names a log entry for scheduled runs that did not happen.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `count` - How many fires were skipped.
+///
+/// # Returns
+/// Text such as `Skipped` or `Skipped ×3`.
+pub fn skipped_times(language: Language, count: u32) -> String {
+    let word = match language {
+        Language::En => "Skipped",
+        Language::Es => "Omitida",
+    };
+    match count {
+        0 | 1 => word.to_string(),
+        _ => format!("{word} ×{count}"),
+    }
+}
+
 /// Explains a character an alias name cannot hold.
 ///
 /// # Arguments
@@ -575,6 +627,20 @@ pub fn freed(language: Language, bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_history_texts_count_runs_and_skips() {
+        assert_eq!(
+            clear_runs_body(Language::En, 1, 1536, false),
+            "Rustle removes 1 run and its output (1.5 KB) from this Mac."
+        );
+        assert_eq!(
+            clear_runs_body(Language::Es, 4, 1536, true),
+            "Rustle borra de este Mac 4 ejecuciones y su salida (1,5 KB). La ejecución en marcha se mantiene."
+        );
+        assert_eq!(skipped_times(Language::En, 1), "Skipped");
+        assert_eq!(skipped_times(Language::Es, 3), "Omitida ×3");
+    }
 
     #[test]
     fn sizes_use_the_language_decimal_separator() {

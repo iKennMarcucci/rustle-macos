@@ -3,16 +3,25 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{App, Global, Task};
-use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, RunSummary, list_order};
+use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, RunSummary, RunUid, list_order};
 use rustle_session::Library;
 use rustle_store::SqliteStore;
+use rustle_term::Block;
 
-use crate::recorder::{Recorder, random_bytes};
+use super::live::{LogTexts, log_blocks};
+use crate::recorder::{Recorder, now_ms, random_bytes};
 
 const UNAVAILABLE: &str = "the job store is not available";
 
-type Latest = HashMap<JobUid, RunSummary>;
-type Stored = (Vec<Job>, Latest);
+type RunMap = HashMap<JobUid, Arc<[RunSummary]>>;
+type Stored = (Vec<Job>, RunMap);
+type Reply<T> = oneshot::Receiver<Result<(Stored, T), JobStoreError>>;
+
+#[derive(Debug, Clone)]
+pub struct RunLog {
+    pub summary: RunSummary,
+    pub blocks: Vec<Block>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Load {
@@ -25,7 +34,7 @@ pub enum Load {
 #[derive(Debug, Clone, Default)]
 pub struct JobCenter {
     jobs: Arc<[Job]>,
-    latest: Arc<Latest>,
+    runs: Arc<RunMap>,
     load: Load,
 }
 
@@ -104,8 +113,21 @@ impl JobCenter {
     /// # Returns
     /// The run, or `None` when the job never ran.
     pub fn latest(cx: &App, uid: &JobUid) -> Option<RunSummary> {
+        Self::runs(cx, uid).first().cloned()
+    }
+
+    /// Returns a job's stored runs.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `uid` - The job.
+    ///
+    /// # Returns
+    /// Its runs and skipped entries, newest first; empty when it never ran.
+    pub fn runs(cx: &App, uid: &JobUid) -> Arc<[RunSummary]> {
         cx.try_global::<Self>()
-            .and_then(|center| center.latest.get(uid).cloned())
+            .and_then(|center| center.runs.get(uid).cloned())
+            .unwrap_or_else(|| Arc::from(Vec::new()))
     }
 
     /// Returns how the last load went.
@@ -127,10 +149,10 @@ impl JobCenter {
     /// * `cx` - Application context.
     /// * `stored` - The stored jobs and each job's newest run.
     fn set(cx: &mut App, stored: Stored) {
-        let (jobs, latest) = stored;
+        let (jobs, runs) = stored;
         cx.set_global(Self {
             jobs: sorted(jobs).into(),
-            latest: Arc::new(latest),
+            runs: Arc::new(runs),
             load: Load::Ready,
         });
     }
@@ -142,13 +164,13 @@ impl JobCenter {
     /// * `message` - The detail line.
     pub fn fail(cx: &mut App, message: String) {
         let jobs = Self::jobs(cx);
-        let latest = cx
+        let runs = cx
             .try_global::<Self>()
-            .map(|center| Arc::clone(&center.latest))
+            .map(|center| Arc::clone(&center.runs))
             .unwrap_or_default();
         cx.set_global(Self {
             jobs,
-            latest,
+            runs,
             load: Load::Failed(message),
         });
     }
@@ -161,22 +183,23 @@ impl JobCenter {
     ///
     /// # Returns
     /// The reply with the jobs and each job's newest run, or `None` without a store.
-    fn query(
+    fn query<T: Send + 'static>(
         cx: &App,
-        work: impl FnOnce(&mut SqliteStore) -> Result<(), JobStoreError> + Send + 'static,
-    ) -> Option<oneshot::Receiver<Result<Stored, JobStoreError>>> {
+        work: impl FnOnce(&mut SqliteStore) -> Result<T, JobStoreError> + Send + 'static,
+    ) -> Option<Reply<T>> {
         let recorder = cx.try_global::<Recorder>()?;
         Some(recorder.query(move |library: &mut Library<SqliteStore>| {
             let store = library.store_mut();
-            work(store)?;
+            let value = work(store)?;
             let jobs = store.jobs()?;
-            let mut latest = Latest::new();
+            let mut runs = RunMap::new();
             for job in &jobs {
-                if let Some(run) = store.runs(&job.uid)?.into_iter().next() {
-                    latest.insert(job.uid, run);
+                let stored = store.runs(&job.uid)?;
+                if !stored.is_empty() {
+                    runs.insert(job.uid, stored.into());
                 }
             }
-            Ok((jobs, latest))
+            Ok(((jobs, runs), value))
         }))
     }
 
@@ -188,19 +211,19 @@ impl JobCenter {
     ///
     /// # Returns
     /// A task that ends with the failure text, if any.
-    fn change(
+    fn change<T: Send + 'static>(
         cx: &mut App,
-        work: impl FnOnce(&mut SqliteStore) -> Result<(), JobStoreError> + Send + 'static,
-    ) -> Task<Result<(), String>> {
+        work: impl FnOnce(&mut SqliteStore) -> Result<T, JobStoreError> + Send + 'static,
+    ) -> Task<Result<T, String>> {
         let reply = Self::query(cx, work);
         cx.spawn(async move |cx| {
             let Some(reply) = reply else {
                 return Err(UNAVAILABLE.to_string());
             };
             match reply.await {
-                Ok(Ok(stored)) => {
+                Ok(Ok((stored, value))) => {
                     cx.update(|cx| Self::set(cx, stored));
-                    Ok(())
+                    Ok(value)
                 }
                 Ok(Err(error)) => Err(failure_text(&error)),
                 Err(_) => Err(UNAVAILABLE.to_string()),
@@ -213,7 +236,38 @@ impl JobCenter {
     /// # Arguments
     /// * `cx` - Application context.
     pub fn reload(cx: &mut App) {
-        let task = Self::change(cx, |_| Ok(()));
+        Self::apply(cx, |_| Ok(()));
+    }
+
+    /// Repairs run history after a crash, applies the history limits, then loads the jobs; call once at startup.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    pub fn start(cx: &mut App) {
+        Self::apply(cx, |store| {
+            store.reconcile_runs()?;
+            store.trim_runs(now_ms()).map(|_| ())
+        });
+    }
+
+    /// Applies the history limits, then loads the jobs again.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    pub fn trim(cx: &mut App) {
+        Self::apply(cx, |store| store.trim_runs(now_ms()).map(|_| ()));
+    }
+
+    /// Runs a change whose failure is shown as the list's failure.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `work` - The change, run on the store thread before the jobs are read.
+    fn apply(
+        cx: &mut App,
+        work: impl FnOnce(&mut SqliteStore) -> Result<(), JobStoreError> + Send + 'static,
+    ) {
+        let task = Self::change(cx, work);
         cx.spawn(async move |cx| {
             if let Err(message) = task.await {
                 cx.update(|cx| Self::fail(cx, message));
@@ -263,6 +317,61 @@ impl JobCenter {
         Self::change(cx, move |store| match store.delete(&uid) {
             Ok(_) | Err(JobStoreError::UnknownJob) => Ok(()),
             Err(error) => Err(error),
+        })
+    }
+
+    /// Deletes runs and their output.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `uids` - The runs.
+    ///
+    /// # Returns
+    /// A task with the bytes freed, or the failure text.
+    pub fn delete_runs(cx: &mut App, uids: Vec<RunUid>) -> Task<Result<u64, String>> {
+        Self::change(cx, move |store| store.delete_runs(&uids))
+    }
+
+    /// Deletes every finished run of a job.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `job` - The job.
+    ///
+    /// # Returns
+    /// A task with the bytes freed, or the failure text.
+    pub fn clear_runs(cx: &mut App, job: JobUid) -> Task<Result<u64, String>> {
+        Self::change(cx, move |store| store.clear_runs(&job))
+    }
+
+    /// Reads a stored run with its output rebuilt as blocks.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `uid` - The run.
+    /// * `texts` - The lines shown for a step that never ran and for output that was not kept.
+    ///
+    /// # Returns
+    /// A task with the run, `None` when it no longer exists, or the failure text.
+    pub fn run_log(cx: &App, uid: RunUid, texts: LogTexts) -> Task<Result<Option<RunLog>, String>> {
+        let reply = cx.try_global::<Recorder>().map(|recorder| {
+            recorder.query(move |library: &mut Library<SqliteStore>| {
+                library.store_mut().run(&uid).map(|stored| {
+                    stored.map(|stored| RunLog {
+                        blocks: log_blocks(&stored.steps, &texts),
+                        summary: stored.summary,
+                    })
+                })
+            })
+        });
+        cx.background_executor().spawn(async move {
+            let Some(reply) = reply else {
+                return Err(UNAVAILABLE.to_string());
+            };
+            match reply.await {
+                Ok(result) => result.map_err(|error| failure_text(&error)),
+                Err(_) => Err(UNAVAILABLE.to_string()),
+            }
         })
     }
 }

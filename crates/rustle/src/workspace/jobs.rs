@@ -6,7 +6,7 @@ use gpui::{
 use rustle_core::format;
 use rustle_core::i18n::{Language, Text, text};
 use rustle_core::metrics::{font_size, font_weight, size, spacing, terminal_font};
-use rustle_jobs::{Job, JobUid, Mode, Policy, describe};
+use rustle_jobs::{Job, JobUid, Mode, Policy, RunUid, describe};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::icon::{Icon, IconView};
 use rustle_ui::list::{ListRow, StatusDot};
@@ -16,6 +16,7 @@ use rustle_ui::state::{ToHsla, UiExt};
 use super::Workspace;
 use super::history::{folded_contains, section};
 use super::job_form::{JobForm, Seed};
+use super::run_history::RunMenu;
 use super::runs::job_line;
 use crate::jobs::center::{JobCenter, Load};
 use crate::recorder::now_ms;
@@ -24,6 +25,8 @@ use crate::recorder::now_ms;
 pub(super) enum JobConfirm {
     Delete(JobUid),
     Discard,
+    DeleteRun(RunUid),
+    ClearRuns(JobUid),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +44,7 @@ pub(super) struct JobsTab {
     pub(super) form: Option<JobForm>,
     pub(super) detail: Option<JobUid>,
     pub(super) row_menu: Option<(JobUid, Point<Pixels>)>,
+    pub(super) run_menu: Option<RunMenu>,
     pub(super) confirm: Option<JobConfirm>,
     pub(super) modal_focus: FocusHandle,
     pub(super) failure: Option<JobFailure>,
@@ -60,6 +64,7 @@ impl JobsTab {
             form: None,
             detail: None,
             row_menu: None,
+            run_menu: None,
             confirm: None,
             modal_focus,
             failure: None,
@@ -239,6 +244,7 @@ impl Workspace {
     ) {
         self.jobs.confirm = Some(confirm);
         self.jobs.row_menu = None;
+        self.jobs.run_menu = None;
         self.jobs.modal_focus.focus(window, cx);
         cx.notify();
     }
@@ -281,6 +287,14 @@ impl Workspace {
                 self.refocus_after_job_dialog(window, cx);
             }
             JobConfirm::Discard => self.close_job_form(window, cx),
+            JobConfirm::DeleteRun(uid) => {
+                self.delete_run(uid, window, cx);
+                self.refocus_after_job_dialog(window, cx);
+            }
+            JobConfirm::ClearRuns(job) => {
+                self.clear_job_runs(job, window, cx);
+                self.refocus_after_job_dialog(window, cx);
+            }
         }
         cx.notify();
     }
@@ -450,6 +464,22 @@ impl Workspace {
                 .into_any_element(),
             );
         }
+        if let Some(menu) = self.jobs.run_menu.clone() {
+            let entries = self.run_entries(&menu, cx);
+            let entity = cx.entity().downgrade();
+            overlays.push(
+                PopoverMenu::new("job-run-menu", entries, move |_, cx| {
+                    entity
+                        .update(cx, |this, cx| {
+                            this.jobs.run_menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+                .at(menu.position)
+                .into_any_element(),
+            );
+        }
         if let Some(confirm) = self.jobs.confirm.clone() {
             overlays.push(self.render_job_confirm(&confirm, cx));
         }
@@ -465,26 +495,43 @@ impl Workspace {
     /// # Returns
     /// The dialog.
     fn render_job_confirm(&self, confirm: &JobConfirm, cx: &mut Context<Self>) -> AnyElement {
+        let language = cx.language();
         let (title, body, accept) = match confirm {
             JobConfirm::Delete(uid) if self.job_busy(uid) => (
                 Text::DeleteJobTitle,
-                Text::DeleteRunningJobBody,
+                cx.tr(Text::DeleteRunningJobBody).to_string(),
                 Text::Delete,
             ),
-            JobConfirm::Delete(_) => (Text::DeleteJobTitle, Text::DeleteJobBody, Text::Delete),
-            JobConfirm::Discard => (Text::DiscardTitle, Text::DiscardBody, Text::Discard),
+            JobConfirm::Delete(_) => (
+                Text::DeleteJobTitle,
+                cx.tr(Text::DeleteJobBody).to_string(),
+                Text::Delete,
+            ),
+            JobConfirm::Discard => (
+                Text::DiscardTitle,
+                cx.tr(Text::DiscardBody).to_string(),
+                Text::Discard,
+            ),
+            JobConfirm::DeleteRun(_) => (
+                Text::DeleteRunTitle,
+                cx.tr(Text::DeleteRunBody).to_string(),
+                Text::Delete,
+            ),
+            JobConfirm::ClearRuns(job) => {
+                let (count, bytes) = self.clearable_runs(job, cx);
+                (
+                    Text::ClearRunsTitle,
+                    format::clear_runs_body(language, count, bytes, self.job_busy(job)),
+                    Text::Delete,
+                )
+            }
         };
         let entity = cx.entity().downgrade();
-        Modal::new(
-            "job-confirm",
-            cx.tr(title),
-            cx.tr(body),
-            move |window, cx| {
-                entity
-                    .update(cx, |this, cx| this.dismiss_job_confirm(window, cx))
-                    .ok();
-            },
-        )
+        Modal::new("job-confirm", cx.tr(title), body, move |window, cx| {
+            entity
+                .update(cx, |this, cx| this.dismiss_job_confirm(window, cx))
+                .ok();
+        })
         .focus(self.jobs.modal_focus.clone())
         .action(
             Button::new("job-confirm-cancel", cx.tr(Text::Cancel))
@@ -692,10 +739,8 @@ impl Workspace {
         let language = cx.language();
         let banner = self.render_jobs_banner(cx);
         let (edit, remove, play) = (job.clone(), job.uid, job.uid);
-        let run = self.job_run(&job.uid);
-        let stored = JobCenter::latest(cx, &job.uid);
-        let (line, status) = job_line(language, run, stored.as_ref(), now_ms());
-        let live = run.filter(|run| run.is_live());
+        let live = self.job_run(&job.uid).filter(|run| run.is_live());
+        let runs = self.render_job_runs(job, cx);
         let open = live.map(|run| run.uid());
         let actions = match live {
             Some(run) => div()
@@ -804,6 +849,7 @@ impl Workspace {
                     .pb(px(spacing::S12))
                     .child(
                         div()
+                            .flex_none()
                             .px(px(spacing::S12 + spacing::S6))
                             .flex()
                             .flex_col()
@@ -825,6 +871,7 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .px(px(spacing::S12 + spacing::S6))
                             .flex()
                             .items_center()
@@ -843,6 +890,7 @@ impl Workspace {
                     .child(section(cx.tr(Text::JobSteps), cx))
                     .child(
                         div()
+                            .flex_none()
                             .px(px(spacing::S12 + spacing::S6))
                             .flex()
                             .flex_col()
@@ -850,20 +898,7 @@ impl Workspace {
                             .children(steps),
                     )
                     .child(section(cx.tr(Text::JobRuns), cx))
-                    .child(
-                        div()
-                            .px(px(spacing::S12 + spacing::S6))
-                            .flex()
-                            .items_center()
-                            .gap(px(spacing::S6))
-                            .text_size(px(font_size::SM))
-                            .text_color(theme.text.tertiary.hsla())
-                            .children(status.map(StatusDot::new))
-                            .child(match status {
-                                Some(_) => line,
-                                None => cx.tr(Text::NoRunsYet).to_string(),
-                            }),
-                    ),
+                    .child(runs),
             )
             .into_any_element()
     }

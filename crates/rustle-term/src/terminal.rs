@@ -22,6 +22,8 @@ use crate::snapshot::{
 };
 use crate::utf8::{self, Utf8Carry};
 
+const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LiveExtent {
     pub history: usize,
@@ -256,6 +258,15 @@ impl Terminal {
     /// * `cwd` - The program's working directory.
     pub fn start_process_block(&mut self, title: &str, cwd: &str) {
         self.use_engine(BlockEngine::process(title, cwd, Limits::DEFAULT));
+    }
+
+    /// Shows stored blocks as finished blocks, with nothing running or blinking below them.
+    ///
+    /// # Arguments
+    /// * `blocks` - The blocks, oldest first.
+    pub fn show_stored_blocks(&mut self, blocks: Vec<Block>) {
+        self.use_engine(BlockEngine::stored(blocks, Limits::DEFAULT));
+        self.feed(HIDE_CURSOR);
     }
 
     /// Starts a process-lifetime block, resetting the terminal when an earlier one finished.

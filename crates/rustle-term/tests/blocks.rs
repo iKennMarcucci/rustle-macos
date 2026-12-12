@@ -3,7 +3,7 @@
 mod support;
 
 use rustle_core::shell::{MarkerKind, encode_marker};
-use rustle_term::{Block, BlockKind, Phase, Terminal};
+use rustle_term::{Block, BlockKind, FrozenLine, Phase, Terminal, decode_block, encode_block};
 use support::{grid, palette, terminal};
 
 const NONCE: &str = "00112233445566778899aabbccddeeff";
@@ -568,4 +568,44 @@ fn restored_blocks_stay_above_new_ones_and_keep_their_output() {
     assert_eq!(texts(&blocks[1]), vec!["two"]);
     assert_eq!(blocks[1].info.exit, Some(3));
     assert!(!term.restore_blocks(Vec::new()));
+}
+
+#[test]
+fn stored_blocks_show_as_finished_ones_with_nothing_running() {
+    let mut earlier = started(40, 6);
+    earlier.feed(&command("echo one", "one\r\n", "0"));
+    earlier.feed(&command("echo two", "two\r\n", "3"));
+    let mut old = earlier.blocks().to_vec();
+    old[1]
+        .lines
+        .insert(0, FrozenLine::notice("earlier output was not kept"));
+    let mut term = terminal(40, 6);
+    term.show_stored_blocks(old);
+    assert_eq!(term.phase(), Some(Phase::Idle));
+    assert!(term.running_block().is_none());
+    let blocks = term.blocks();
+    let commands: Vec<&str> = blocks
+        .iter()
+        .map(|block| block.info.command.as_str())
+        .collect();
+    assert_eq!(commands, vec!["echo one", "echo two"]);
+    assert!(blocks.iter().all(|block| !term.is_restored(block.info.id)));
+    assert_eq!(
+        texts(&blocks[1]),
+        vec!["earlier output was not kept", "two"]
+    );
+    assert_eq!(blocks[1].info.exit, Some(3));
+    assert_eq!(term.live_rows(0, 6, None).1, None);
+}
+
+#[test]
+fn notice_lines_survive_the_codec() {
+    let line = FrozenLine::notice("No output · ñandú");
+    assert_eq!(line.text(), "No output · ñandú");
+    let mut block = started(40, 6);
+    block.feed(&command("true", "", "0"));
+    let mut stored = block.blocks()[0].clone();
+    stored.lines = vec![line.clone()];
+    let decoded = decode_block(&encode_block(&stored)).unwrap();
+    assert_eq!(decoded.lines, vec![line]);
 }

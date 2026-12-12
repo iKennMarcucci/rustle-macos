@@ -94,6 +94,27 @@ pub struct FrozenLine {
 }
 
 impl FrozenLine {
+    /// Builds a dimmed italic line that Rustle writes into a block itself.
+    ///
+    /// # Arguments
+    /// * `text` - The line's text, on one line.
+    ///
+    /// # Returns
+    /// The line.
+    pub fn notice(text: &str) -> Self {
+        let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+        let style = Style {
+            flags: Flags::DIM.union(Flags::ITALIC),
+            ..PLAIN
+        };
+        Self {
+            text: text.to_string(),
+            runs: vec![StyleRun { chars, style }],
+            ..Self::default()
+        }
+        .measured()
+    }
+
     /// Returns the line's characters without trailing blanks.
     ///
     /// # Returns

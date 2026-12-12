@@ -1551,7 +1551,7 @@ pub(crate) fn display_path(cwd: &str, home: &str) -> String {
 ///
 /// # Returns
 /// Milliseconds under a second, then seconds, minutes and hours.
-fn format_duration(duration: Duration) -> String {
+pub(crate) fn format_duration(duration: Duration) -> String {
     let millis = duration.as_millis();
     let seconds = duration.as_secs();
     match seconds {

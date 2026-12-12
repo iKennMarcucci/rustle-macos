@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Styled, Task,
-    Window, div, px,
+    AnyElement, Context, Entity, FocusHandle, IntoElement, ParentElement, Styled, Task, Window,
+    div, px,
 };
 use rustle_alias::aliases_path;
 use rustle_core::format;
@@ -12,8 +12,8 @@ use rustle_core::i18n::{Language, Text, text};
 use rustle_core::ids::SessionId;
 use rustle_core::metrics::{font_size, size, spacing};
 use rustle_jobs::{
-    After, Job, JobStore, JobUid, Mode, NewRun, Outcome, RunStatus, RunSummary, RunUid, State,
-    Trigger, resolve,
+    After, Budget, Job, JobStore, JobUid, Mode, NewRun, Outcome, RunStatus, RunSummary, RunUid,
+    State, Trigger, resolve,
 };
 use rustle_pty::home_dir;
 use rustle_session::PaneTree;
@@ -28,7 +28,7 @@ use super::play::PlayDialog;
 use super::{Session, Workspace};
 use crate::jobs::center::JobCenter;
 use crate::jobs::environment::{EnvCache, EnvSource, job_env, step_shell};
-use crate::jobs::live::{NoticeReceiver, notices, run_frame};
+use crate::jobs::live::{NoticeReceiver, fit_frame, notices};
 use crate::jobs::runner::{DEFAULT_SIZE, RunHandle, RunNotice, RunSpec, Timings};
 use crate::recorder::{Recorder, now_ms, random_bytes};
 use crate::terminal::{TerminalPane, palette};
@@ -59,13 +59,21 @@ pub(super) struct LiveRun {
     started_ms: i64,
     finished_ms: Option<i64>,
     secrets: Vec<String>,
+    budget: Arc<Mutex<Budget>>,
     session: Option<SessionId>,
     cancelled: bool,
     _bridge: Option<Task<()>>,
 }
 
+pub(super) struct LogView {
+    pub(super) summary: RunSummary,
+    pub(super) session: SessionId,
+}
+
 pub(super) struct Runs {
     list: Vec<LiveRun>,
+    pub(super) logs: Vec<LogView>,
+    pub(super) opening: Option<RunUid>,
     env: Arc<Mutex<EnvCache>>,
     confirm: Option<RunConfirm>,
     pub(super) modal_focus: FocusHandle,
@@ -86,6 +94,8 @@ impl Runs {
     pub(super) fn new(modal_focus: FocusHandle) -> Self {
         Self {
             list: Vec::new(),
+            logs: Vec::new(),
+            opening: None,
             env: Arc::new(Mutex::new(EnvCache::default())),
             confirm: None,
             modal_focus,
@@ -104,6 +114,14 @@ impl LiveRun {
     /// The id.
     pub(super) fn uid(&self) -> RunUid {
         self.uid
+    }
+
+    /// Returns when the run started.
+    ///
+    /// # Returns
+    /// Unix milliseconds.
+    pub(super) fn started_ms(&self) -> i64 {
+        self.started_ms
     }
 
     /// Tells whether the run is still going, or about to start.
@@ -350,7 +368,7 @@ impl Workspace {
     ///
     /// # Returns
     /// The run, if Rustle still holds it.
-    fn run_of(&self, uid: RunUid) -> Option<&LiveRun> {
+    pub(super) fn run_of(&self, uid: RunUid) -> Option<&LiveRun> {
         self.runs.list.iter().find(|run| run.uid == uid)
     }
 
@@ -409,6 +427,22 @@ impl Workspace {
     /// The run, if the session is a run session.
     pub(super) fn session_run(&self, session: &Session) -> Option<&LiveRun> {
         session.run.and_then(|uid| self.run_of(uid))
+    }
+
+    /// Lists the finished runs of a job that Rustle still holds because their session is open.
+    ///
+    /// # Arguments
+    /// * `job` - The job.
+    ///
+    /// # Returns
+    /// The runs' ids.
+    pub(super) fn finished_runs_of(&self, job: JobUid) -> Vec<RunUid> {
+        self.runs
+            .list
+            .iter()
+            .filter(|run| run.job.uid == job && !run.is_live())
+            .map(|run| run.uid)
+            .collect()
     }
 
     /// Starts a job: at once without variables, else after asking for their values.
@@ -490,6 +524,7 @@ impl Workspace {
             started_ms: now_ms(),
             finished_ms: None,
             secrets: resolved.secrets.clone(),
+            budget: Arc::default(),
             session: None,
             cancelled: false,
             _bridge: None,
@@ -658,17 +693,25 @@ impl Workspace {
                     }
                 }
                 RunNotice::Step { record, block } => {
-                    let secrets = self
+                    let (secrets, budget) = self
                         .run_of(uid)
-                        .map(|run| run.secrets.clone())
+                        .map(|run| (run.secrets.clone(), Arc::clone(&run.budget)))
                         .unwrap_or_default();
+                    let notice = cx.tr(Text::OutputNotKept).to_string();
                     if let Some(recorder) = cx.try_global::<Recorder>() {
                         recorder.write(move |library| {
-                            let frame = block.as_ref().map(|block| run_frame(block, &secrets));
-                            library
-                                .store_mut()
-                                .record_step(&uid, &record, frame.as_deref())
-                                .ok();
+                            let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+                            let frame = block.as_ref().map(|block| {
+                                fit_frame(block, &secrets, budget.allowance(), &notice)
+                            });
+                            if let Ok(stored) =
+                                library
+                                    .store_mut()
+                                    .record_step(&uid, &record, frame.as_deref())
+                            {
+                                *budget = Budget::default();
+                                budget.spend(stored);
+                            }
                             Ok(())
                         });
                     }
@@ -748,7 +791,7 @@ impl Workspace {
         if !shown {
             self.runs.list.retain(|run| run.uid != uid);
         }
-        JobCenter::reload(cx);
+        JobCenter::trim(cx);
         if let Some(index) = self.runs.delete_after.iter().position(|uid| *uid == job) {
             self.runs.delete_after.remove(index);
             if !self.job_busy(&job) {
@@ -823,17 +866,46 @@ impl Workspace {
             return;
         };
         let name = run.job.name.clone();
-        let id = self.ids.next_session();
-        let tree = PaneTree::new();
-        let key = tree.leaves()[0];
         let title = name.clone();
-        let slot = self.attach_pane(
-            id,
-            key,
+        let id = self.add_run_session(
+            uid,
+            name,
             move |window, cx| TerminalPane::for_run(handle, &title, window, cx),
             window,
             cx,
         );
+        if let Some(run) = self.run_mut(uid) {
+            run.session = Some(id);
+        }
+        if activate {
+            self.activate(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Adds a session that shows a run, live or stored, in one pane.
+    ///
+    /// # Arguments
+    /// * `uid` - The run.
+    /// * `name` - The job's name, used as the session's name.
+    /// * `build` - Creates the pane.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The new session's id; it is not shown yet.
+    pub(super) fn add_run_session(
+        &mut self,
+        uid: RunUid,
+        name: String,
+        build: impl FnOnce(&mut Window, &mut Context<TerminalPane>) -> TerminalPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SessionId {
+        let id = self.ids.next_session();
+        let tree = PaneTree::new();
+        let key = tree.leaves()[0];
+        let slot = self.attach_pane(id, key, build, window, cx);
         self.sessions.push(Session {
             id,
             tree,
@@ -846,13 +918,7 @@ impl Workspace {
             incognito: false,
             run: Some(uid),
         });
-        if let Some(run) = self.run_mut(uid) {
-            run.session = Some(id);
-        }
-        if activate {
-            self.activate(id, window, cx);
-        }
-        cx.notify();
+        id
     }
 
     /// Forgets a closed run session; a finished run goes with it.
@@ -864,6 +930,7 @@ impl Workspace {
             run.session = None;
         }
         self.runs.list.retain(|run| run.uid != uid || run.is_live());
+        self.runs.logs.retain(|log| log.summary.uid != uid);
     }
 
     /// Pauses or resumes a run.
@@ -1222,10 +1289,12 @@ impl Workspace {
     /// # Returns
     /// The strip, or `None` when the visible session is not a run.
     pub(super) fn render_run_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let run = self
-            .active_session()
-            .and_then(|session| self.session_run(session))?;
-        let theme = cx.theme().clone();
+        let session = self.active_session()?;
+        let Some(run) = self.session_run(session) else {
+            return self
+                .session_log(session)
+                .map(|log| self.render_log_header(log, cx));
+        };
         let job = run.job.uid;
         let again = JobCenter::job(cx, &job).is_some() && !self.job_busy(&job);
         let trailing = if run.is_live() {
@@ -1239,30 +1308,49 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| this.play_job(job, window, cx)))
                 .into_any_element()
         };
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(spacing::S8))
-                .h(px(size::TAB_STRIP))
-                .px(px(spacing::S12))
-                .border_b_1()
-                .border_color(theme.border.subtle.hsla())
-                .bg(theme.surface[1].hsla())
-                .child(StatusDot::new(run.status()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(font_size::SM))
-                        .text_color(theme.text.secondary.hsla())
-                        .child(run.line(cx.language())),
-                )
-                .child(trailing)
-                .into_any_element(),
-        )
+        Some(self.run_strip(run.status(), run.line(cx.language()), trailing, cx))
+    }
+
+    /// Renders the strip above a run session's terminal.
+    ///
+    /// # Arguments
+    /// * `status` - The run's dot.
+    /// * `line` - The run's state line.
+    /// * `trailing` - The controls on the right.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The strip.
+    pub(super) fn run_strip(
+        &self,
+        status: Status,
+        line: String,
+        trailing: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(spacing::S8))
+            .h(px(size::TAB_STRIP))
+            .px(px(spacing::S12))
+            .border_b_1()
+            .border_color(theme.border.subtle.hsla())
+            .bg(theme.surface[1].hsla())
+            .child(StatusDot::new(status))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(font_size::SM))
+                    .text_color(theme.text.secondary.hsla())
+                    .child(line),
+            )
+            .child(trailing)
+            .into_any_element()
     }
 
     /// Renders the run confirmation.
@@ -1363,18 +1451,6 @@ pub(super) fn job_line(
         ),
         _ => (last_result(language, stored, now), last_status(stored)),
     }
-}
-
-/// Reads the value a run's session row shows under its name.
-///
-/// # Arguments
-/// * `run` - The run.
-/// * `cx` - Application context.
-///
-/// # Returns
-/// The state line.
-pub(super) fn run_subtitle(run: &LiveRun, cx: &App) -> String {
-    run.line(cx.language())
 }
 
 #[cfg(test)]

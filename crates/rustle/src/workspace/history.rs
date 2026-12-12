@@ -20,7 +20,7 @@ use rustle_ui::list::{ListRow, StatusDot};
 use rustle_ui::overlay::{MenuAction, MenuEntry, Modal, PopoverMenu, ToastKind};
 use rustle_ui::state::{ToHsla, UiExt};
 
-use super::runs::{AfterStop, run_subtitle};
+use super::runs::AfterStop;
 use super::{Session, Workspace, recording_uid};
 use crate::actions::{NewIncognitoSession, NewSession};
 use crate::purge;
@@ -1002,37 +1002,36 @@ impl Workspace {
     /// The row with the run's state and dot.
     fn render_run_row(&self, session: &Session, cx: &Context<Self>) -> AnyElement {
         let id = session.id;
-        let run = self.session_run(session);
-        let item = ListRow::new(("session", id.0), session.display_title(cx))
-            .icon(Icon::Jobs)
-            .when_some(run, |item, run| item.subtitle(run_subtitle(run, cx)))
-            .selected(self.active == Some(id))
-            .trailing(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(spacing::S4))
-                    .children(run.map(|run| {
-                        div()
-                            .mr(px(spacing::S2))
-                            .child(StatusDot::new(run.status()))
-                    }))
-                    .child(
-                        IconButton::new(
-                            ("close-session", id.0),
-                            Icon::Close,
-                            cx.tr(Text::CloseSession),
-                        )
-                        .size(ButtonSize::Small)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_session(id, window, cx);
-                            },
-                        )),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)));
+        let run = self.run_view(session, cx.language());
+        let item =
+            ListRow::new(("session", id.0), session.display_title(cx))
+                .icon(Icon::Jobs)
+                .when_some(run.clone(), |item, (line, _)| item.subtitle(line))
+                .selected(self.active == Some(id))
+                .trailing(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing::S4))
+                        .children(run.map(|(_, status)| {
+                            div().mr(px(spacing::S2)).child(StatusDot::new(status))
+                        }))
+                        .child(
+                            IconButton::new(
+                                ("close-session", id.0),
+                                Icon::Close,
+                                cx.tr(Text::CloseSession),
+                            )
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_session(id, window, cx);
+                                },
+                            )),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)));
         div()
             .id(("run-session-row", id.0))
             .child(item)
@@ -1242,6 +1241,7 @@ impl Workspace {
 pub(super) fn section(label: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
+        .flex_none()
         .px(px(spacing::S12 + spacing::S6))
         .pt(px(spacing::S8))
         .pb(px(spacing::S2))
