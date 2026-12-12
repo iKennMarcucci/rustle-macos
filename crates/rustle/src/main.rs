@@ -1,4 +1,5 @@
 mod actions;
+mod aliases;
 mod chrome;
 mod fonts;
 mod gallery;
@@ -22,15 +23,19 @@ use crate::recorder::Recorder;
 use crate::terminal::state_root;
 use crate::workspace::Workspace;
 
+pub const NO_ACTIVATE_VARIABLE: &str = "RUSTLE_NO_ACTIVATE";
+
 /// Builds the options of the main window.
 ///
 /// # Arguments
 /// * `cx` - Application context used to center the window on the active display.
+/// * `focus` - Whether the window becomes key when shown.
 ///
 /// # Returns
 /// Window options with a transparent titlebar and an unthrottled inactive frame rate.
-fn main_window_options(cx: &App) -> WindowOptions {
+fn main_window_options(cx: &App, focus: bool) -> WindowOptions {
     WindowOptions {
+        focus,
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             size(px(1100.0), px(720.0)),
@@ -63,6 +68,14 @@ fn ui_config() -> UiConfig {
     }
 }
 
+/// Tells whether Rustle must start behind the other apps, as live tests ask with `RUSTLE_NO_ACTIVATE=1`.
+///
+/// # Returns
+/// True when the variable is `1`.
+fn starts_in_background() -> bool {
+    std::env::var_os(NO_ACTIVATE_VARIABLE).is_some_and(|value| value == "1")
+}
+
 /// Starts the application and opens the main window.
 fn main() {
     if std::env::args().skip(1).any(|arg| arg == purge::FLAG) {
@@ -74,6 +87,7 @@ fn main() {
         rustle_ui::init(cx, ui_config(), appearance);
         fonts::register(cx).ok();
         terminal::init(cx);
+        aliases::init(cx);
         actions::register(cx);
         workspace::bind_keys(cx);
         let (recorder, opened) = Recorder::start(state_root());
@@ -91,10 +105,13 @@ fn main() {
             }
         })
         .detach();
-        cx.open_window(main_window_options(cx), |window, cx| {
+        let background = starts_in_background();
+        cx.open_window(main_window_options(cx, !background), |window, cx| {
             cx.new(|cx| Workspace::new(window, cx, opened))
         })
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
 }

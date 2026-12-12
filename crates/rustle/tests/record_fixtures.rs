@@ -261,6 +261,7 @@ fn session(program: &str, home: &Path, integration: &Path, script: &[Step]) -> V
         integration_dir: integration,
         nonce: NONCE,
         inherited_zdotdir: None,
+        aliases: None,
     });
     let mut env = launch.env.clone();
     env.extend(

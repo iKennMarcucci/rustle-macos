@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
     StyledText, Subscription, Task, UTF16Selection, UnderlineStyle, Window, div, point, prelude::*,
     px,
 };
+use rustle_alias::aliases_path;
 use rustle_core::i18n::Text;
 use rustle_core::metrics::{font_size, radius, spacing, terminal_font};
 use rustle_core::ports::SystemPreferences;
@@ -35,6 +37,9 @@ use rustle_ui::icon::{Icon, IconView};
 use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
 use rustle_ui::state::{ToHsla, UiExt, UiState};
+
+use crate::NO_ACTIVATE_VARIABLE;
+use crate::aliases::{AliasBook, described, with_managed};
 
 use super::blocks::{self, BlockLink, BlockView, Composition, Interaction, Labels, git_branch};
 use super::command::{CommandLine, SearchView, clean};
@@ -320,6 +325,7 @@ impl TerminalPane {
                 this.terminal.lock().set_palette(palette);
                 cx.notify();
             }),
+            cx.observe_global::<AliasBook>(|this: &mut Self, cx| this.refresh_index(cx)),
             cx.observe_global::<TerminalSettings>(|this: &mut Self, cx| {
                 this.arm_stats_refresh(cx);
                 cx.notify();
@@ -836,16 +842,19 @@ impl TerminalPane {
         let zdotdir = std::env::var("ZDOTDIR")
             .ok()
             .filter(|value| !value.is_empty());
+        let aliases = aliases_path(&home_dir());
         let launch = launch(LaunchRequest {
             program: &spec.program,
             integration_dir: &folder,
             nonce: &nonce,
             inherited_zdotdir: zdotdir.as_deref(),
+            aliases: Some(&aliases),
         });
         spec.argv0 = Some(launch.argv0);
         spec.args = launch.args;
         spec.env.extend(launch.env);
         spec.env_remove.extend(launch.env_remove);
+        spec.env_remove.push(NO_ACTIVATE_VARIABLE.to_string());
         spec.env_remove
             .retain(|key| !spec.env.iter().any(|(name, _)| name == key));
         if launch.kind.integrated() {
@@ -1001,7 +1010,7 @@ impl TerminalPane {
         }));
     }
 
-    /// Rebuilds the command index off the main thread, rereading only `PATH` folders that changed.
+    /// Rebuilds the command index off the main thread with the managed aliases, rereading only changed `PATH` folders.
     ///
     /// # Arguments
     /// * `cx` - The pane's context.
@@ -1010,13 +1019,19 @@ impl TerminalPane {
             return;
         };
         let paths = self.command.paths();
+        let managed = if self.command.kind().integrated() {
+            AliasBook::aliases(cx)
+        } else {
+            Arc::default()
+        };
         self.index_task = Some(cx.spawn(async move |this, cx| {
             let (index, commands) = cx
                 .background_executor()
                 .spawn(async move {
+                    let metadata = with_managed(&metadata, &managed);
                     (
                         CommandIndex::new(&metadata, paths.as_ref()),
-                        Commands::new(&metadata, paths.as_ref()),
+                        described(Commands::new(&metadata, paths.as_ref()), &managed),
                     )
                 })
                 .await;

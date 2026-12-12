@@ -3936,6 +3936,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "rustle-alias",
  "rustle-core",
  "rustle-editor",
  "rustle-macos",
@@ -4014,6 +4015,7 @@ dependencies = [
 name = "rustle-store"
 version = "0.0.0"
 dependencies = [
+ "rustle-alias",
  "rustle-core",
  "rustle-session",
  "rustle-term",

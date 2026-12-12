@@ -1,5 +1,6 @@
 __rustle_nonce=${RUSTLE_NONCE-}
-unset RUSTLE_NONCE
+__rustle_aliases=${RUSTLE_ALIASES-}
+unset RUSTLE_NONCE RUSTLE_ALIASES
 
 if [ -n "$__rustle_nonce" ]; then
   __rustle_running=
@@ -12,6 +13,8 @@ if [ -n "$__rustle_nonce" ]; then
   __rustle_history_line=
   __rustle_history_number=
   __rustle_history_known=
+  __rustle_aliases_text=
+  __rustle_aliases_names=
 
   __rustle_hex() {
     local LC_ALL=C
@@ -63,6 +66,37 @@ if [ -n "$__rustle_nonce" ]; then
     record="$record${__rustle_static}${options}p$us$PATH$rs"
     [ -n "${HISTFILE-}" ] && record="${record}h$us$HISTFILE$rs"
     __rustle_mark M "$record"
+  }
+
+  __rustle_aliases_sync() {
+    local code=$? text= line name IFS=$' \t\n'
+    [ -n "$__rustle_aliases" ] || return $code
+    if [ -f "$__rustle_aliases" ] && [ -r "$__rustle_aliases" ]; then
+      IFS= builtin read -r -d '' text < "$__rustle_aliases"
+    fi
+    [ "$text" = "$__rustle_aliases_text" ] && return $code
+    if [ "$1" = submit ] && [ -n "$text" ] && ! BASH_ENV= "$BASH" -n "$__rustle_aliases" 2>/dev/null; then
+      return $code
+    fi
+    __rustle_aliases_text=$text
+    for name in $__rustle_aliases_names; do
+      builtin unalias -- "$name" 2>/dev/null
+    done
+    __rustle_aliases_names=
+    while IFS= builtin read -r line; do
+      case $line in
+        alias\ *=*) ;;
+        *) continue ;;
+      esac
+      name=${line#alias }
+      name=${name%%=*}
+      case $name in
+        ''|[-+]*|*[!A-Za-z0-9_.+:@,%-]*) ;;
+        *) __rustle_aliases_names="$__rustle_aliases_names $name" ;;
+      esac
+    done <<< "$text"
+    [ -n "$text" ] && builtin . "$__rustle_aliases"
+    return $code
   }
 
   __rustle_capture() {
@@ -117,6 +151,9 @@ if [ -n "$__rustle_nonce" ]; then
   }
 
   __rustle_debug_trap() {
+    case $BASH_COMMAND in
+      __rustle_aliases_sync*) return ;;
+    esac
     __rustle_debug
     if [ -n "$__rustle_user_debug" ]; then
       eval "$__rustle_user_debug"
@@ -149,6 +186,7 @@ __rustle_ready" ;;
       fi
     fi
     __rustle_mark P "$PWD"
+    __rustle_aliases_sync
     __rustle_metadata
     __rustle_wrap_prompt_command
     return $code
@@ -189,6 +227,9 @@ __rustle_ready" ;;
       builtin bind -m "$map" '"\e[5997~": quoted-insert'
     done
     builtin bind -m vi-command '"\e[5998~": "i\e[5998~"'
+    for map in emacs vi-insert vi-command; do
+      builtin bind -m "$map" -x '"\C-x\C-]": __rustle_aliases_sync submit "$_"'
+    done
   }
 
   __rustle_run() {
@@ -218,6 +259,7 @@ __rustle_ready" ;;
     __rustle_user_exit=$REPLY
     __rustle_wrap_prompt_command
     __rustle_keys
+    __rustle_aliases_sync
     __rustle_mark R "bash $BASH_VERSION"
   }
 fi
@@ -237,6 +279,6 @@ if [ -n "$__rustle_nonce" ]; then
   __rustle_user_debug=$(builtin trap -p DEBUG)
   __rustle_user_exit=$(builtin trap -p EXIT)
   __rustle_install
-  builtin trap '__rustle_debug_trap' DEBUG
+  builtin trap '__rustle_debug_trap "$_"' DEBUG
   builtin trap '__rustle_exit' EXIT
 fi

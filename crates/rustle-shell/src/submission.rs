@@ -4,6 +4,7 @@ pub const BASH_KEYS_LIMIT: usize = 4096;
 
 const ZSH_SUBMIT: &[u8] = b"\x1b[5999~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+const BASH_SYNC: &[u8] = b"\x18\x1d";
 const BASH_KILL_LINE: &[u8] = b"\x1b[5998~";
 const BASH_QUOTED_INSERT: &[u8] = b"\x1b[5997~";
 
@@ -83,7 +84,7 @@ fn bash_body(text: &str) -> String {
     format!("{{ {text}\n}}")
 }
 
-/// Types text into readline: clears the line, inserts every control byte literally, then accepts.
+/// Types text into readline: reloads aliases, clears the line, inserts control bytes literally, then accepts.
 ///
 /// # Arguments
 /// * `body` - The text to type.
@@ -91,7 +92,7 @@ fn bash_body(text: &str) -> String {
 /// # Returns
 /// The keys.
 fn bash_keys(body: &str) -> Vec<u8> {
-    let mut keys = BASH_KILL_LINE.to_vec();
+    let mut keys = [BASH_SYNC, BASH_KILL_LINE].concat();
     for byte in body.bytes() {
         if byte.is_ascii_control() {
             keys.extend_from_slice(BASH_QUOTED_INSERT);
@@ -134,15 +135,15 @@ mod tests {
     fn bash_quotes_control_bytes_and_groups_lines() {
         assert_eq!(
             keys(deliver("echo\ta", ShellKind::Bash)),
-            "\x1b[5998~echo\x1b[5997~\ta\n"
+            "\x18\x1d\x1b[5998~echo\x1b[5997~\ta\n"
         );
         assert_eq!(
             keys(deliver("echo 1\necho 2", ShellKind::Bash)),
-            "\x1b[5998~{ echo 1\x1b[5997~\necho 2\x1b[5997~\n}\n"
+            "\x18\x1d\x1b[5998~{ echo 1\x1b[5997~\necho 2\x1b[5997~\n}\n"
         );
         assert_eq!(
             keys(deliver("# a\n\n  # b", ShellKind::Bash)),
-            "\x1b[5998~\n"
+            "\x18\x1d\x1b[5998~\n"
         );
     }
 
@@ -155,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8(run_file("/tmp/it's")).unwrap_or_default(),
-            "\x1b[5998~__rustle_run '/tmp/it'\\''s'\n"
+            "\x18\x1d\x1b[5998~__rustle_run '/tmp/it'\\''s'\n"
         );
     }
 }

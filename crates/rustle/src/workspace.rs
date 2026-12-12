@@ -30,6 +30,7 @@ use crate::actions::{
     SelectPaneAbove, SelectPaneBelow, SelectPaneLeft, SelectPaneRight, ShowAlias, ShowControl,
     ShowJobs, ShowSessions, SplitDown, SplitRight, ToggleSidebar,
 };
+use crate::aliases::AliasBook;
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
 use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
@@ -284,6 +285,11 @@ impl Workspace {
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 set_system_appearance(cx, appearance_of(window.appearance()));
+            }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    AliasBook::reload(cx);
+                }
             }),
             cx.observe_global::<UiState>(|this: &mut Self, cx| {
                 let placeholder = cx.tr(Text::Search);

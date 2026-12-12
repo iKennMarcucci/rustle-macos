@@ -24,6 +24,7 @@ rustle-shell.workspace = true
 rustle-editor.workspace = true
 rustle-session.workspace = true
 rustle-store.workspace = true
+rustle-alias.workspace = true
 futures.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
