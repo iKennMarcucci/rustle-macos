@@ -4,9 +4,9 @@ use std::io;
 use std::path::PathBuf;
 
 use rustle_jobs::{
-    EnvVar, Every, Job, JobStore, JobStoreError, JobUid, Mode, NewRun, Outcome, Policy, RunStatus,
-    RunSummary, RunUid, Schedule, SkipReason, Skipped, Step, StepRecord, StepResult, StepState,
-    StoredRun, Trigger, Unit, Variable, expired,
+    EnvVar, Every, Job, JobStore, JobStoreError, JobUid, MAX_MISSED, Mode, NewRun, Outcome, Policy,
+    RunStatus, RunSummary, RunUid, Schedule, SkipReason, Skipped, Step, StepRecord, StepResult,
+    StepState, StoredRun, Trigger, Unit, Variable, expired,
 };
 use rustle_session::StoreError;
 
@@ -865,13 +865,30 @@ impl JobStore for SqliteStore {
 
     fn skip_run(&mut self, skipped: &Skipped) -> Result<(), JobStoreError> {
         let job = self.job_id(&skipped.job)?;
+        let reason = skip_name(skipped.reason);
+        let newest = self.connection.query_int(
+            "SELECT id FROM job_runs WHERE id = (SELECT id FROM job_runs WHERE job_id = ?1 AND state != 'deleting' ORDER BY started DESC, id DESC LIMIT 1) AND state = 'skipped' AND reason = ?2",
+            &[Value::Int(job), Value::Text(reason)],
+        )?;
+        if let Some(id) = newest {
+            self.connection.execute(
+                "UPDATE job_runs SET skipped = MIN(skipped + ?2, ?3), finished = MAX(finished, ?4) WHERE id = ?1",
+                &[
+                    Value::Int(id),
+                    Value::Int(i64::from(skipped.count)),
+                    Value::Int(i64::from(MAX_MISSED)),
+                    Value::Int(skipped.at_ms),
+                ],
+            )?;
+            return Ok(());
+        }
         let uid = skipped.uid.to_string();
         self.connection.execute(
             "INSERT INTO job_runs (uid, job_id, trigger, state, reason, skipped, started, finished) VALUES (?1, ?2, 'scheduled', 'skipped', ?3, ?4, ?5, ?5)",
             &[
                 Value::Text(&uid),
                 Value::Int(job),
-                Value::Text(skip_name(skipped.reason)),
+                Value::Text(reason),
                 Value::Int(i64::from(skipped.count)),
                 Value::Int(skipped.at_ms),
             ],

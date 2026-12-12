@@ -21,6 +21,7 @@ use rustle_core::theme::ThemeMode;
 use rustle_macos::{MacClickPlayer, MacSystemPreferences};
 use rustle_ui::state::{UiConfig, appearance_of};
 
+use crate::jobs::center::JobCenter;
 use crate::recorder::Recorder;
 use crate::terminal::state_root;
 use crate::workspace::Workspace;
@@ -113,6 +114,7 @@ fn main() {
         let (recorder, opened) = Recorder::start(state_root());
         cx.set_global(recorder);
         cx.on_app_quit(|cx| {
+            JobCenter::note_quit(cx);
             let flushed = cx.global::<Recorder>().query(|_| ());
             async move {
                 flushed.await.ok();

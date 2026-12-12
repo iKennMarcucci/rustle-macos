@@ -27,7 +27,7 @@ pub use retention::{Budget, MAX_RUN_AGE_MS, MAX_RUN_BYTES, MAX_RUNS_PER_JOB, exp
 pub use run::{After, Effect, Event, Outcome, Run, Signal, State, StepResult, StepState};
 pub use schedule::{
     Civil, Every, FixedOffset, LocalTime, MAX_MISSED, Schedule, ScheduleError, Timing, Unit,
-    civil_utc, describe, missed, next_fire,
+    civil_utc, describe, missed, next_fire, when,
 };
 pub use store::JobStore;
 pub use template::{

@@ -362,6 +362,56 @@ fn every_outcome_and_skip_reads_back() {
 }
 
 #[test]
+fn skips_in_a_row_for_one_reason_add_up_in_one_entry() {
+    let root = Root::new();
+    let mut store = SqliteStore::open(&root.0).unwrap();
+    store.save(&full_job(1)).unwrap();
+    let skip = |store: &mut SqliteStore, seq: u8, reason: SkipReason, count: u32, at_ms: i64| {
+        store
+            .skip_run(&Skipped {
+                uid: run_uid(1, seq),
+                job: job_uid(1),
+                reason,
+                count,
+                at_ms,
+            })
+            .unwrap();
+    };
+    let running = start(&mut store, 1, 1, NOW);
+    skip(&mut store, 2, SkipReason::Busy, 1, NOW + 60_000);
+    skip(&mut store, 3, SkipReason::Busy, 1, NOW + 120_000);
+    store
+        .finish_run(&running, &Outcome::Succeeded, NOW + 150_000)
+        .unwrap();
+    skip(&mut store, 4, SkipReason::Asleep, 7, NOW + 200_000);
+    skip(&mut store, 5, SkipReason::Closed, 2, NOW + 300_000);
+    skip(&mut store, 6, SkipReason::Closed, 999, NOW + 400_000);
+    let runs = store.runs(&job_uid(1)).unwrap();
+    let statuses: Vec<RunStatus> = runs.iter().map(|run| run.status.clone()).collect();
+    assert_eq!(
+        statuses,
+        vec![
+            RunStatus::Skipped {
+                reason: SkipReason::Closed,
+                count: 1000,
+            },
+            RunStatus::Skipped {
+                reason: SkipReason::Asleep,
+                count: 7,
+            },
+            RunStatus::Skipped {
+                reason: SkipReason::Busy,
+                count: 2,
+            },
+            RunStatus::Finished(Outcome::Succeeded),
+        ]
+    );
+    assert_eq!(runs[0].started_ms, NOW + 300_000);
+    assert_eq!(runs[0].finished_ms, Some(NOW + 400_000));
+    assert_eq!(runs[2].started_ms, NOW + 60_000);
+}
+
+#[test]
 fn deleting_a_job_leaves_zero_residue() {
     let root = Root::new();
     let mut store = SqliteStore::open(&root.0).unwrap();

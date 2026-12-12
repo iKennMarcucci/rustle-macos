@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{App, Global, Task};
-use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, RunSummary, RunUid, list_order};
+use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, RunSummary, RunUid, Skipped, list_order};
+use rustle_macos::MacLocalTime;
 use rustle_session::Library;
 use rustle_store::SqliteStore;
 use rustle_term::Block;
 
 use super::live::{LogTexts, log_blocks};
+use super::scheduler::{SEEN_KEY, closed_gap, skipped_entry};
 use crate::recorder::{Recorder, now_ms, random_bytes};
 
 const UNAVAILABLE: &str = "the job store is not available";
@@ -248,6 +250,79 @@ impl JobCenter {
             store.reconcile_runs()?;
             store.trim_runs(now_ms()).map(|_| ())
         });
+    }
+
+    /// Logs scheduled fires that did not happen, applies the history limits, then loads the jobs again.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `skipped` - The entries.
+    pub fn skip(cx: &mut App, skipped: Vec<Skipped>) {
+        Self::apply(cx, move |store| {
+            for entry in &skipped {
+                match store.skip_run(entry) {
+                    Ok(()) | Err(JobStoreError::UnknownJob) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            store.trim_runs(now_ms()).map(|_| ())
+        });
+    }
+
+    /// Logs the fires that fell while Rustle was closed and notes the time; call once the jobs are loaded.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `now` - The current time in Unix milliseconds.
+    pub fn log_closed(cx: &mut App, now: i64) {
+        Self::apply(cx, move |store| {
+            let jobs = store.jobs()?;
+            if !jobs.iter().any(|job| job.schedule.is_on()) {
+                return Ok(());
+            }
+            let seen = store
+                .meta(SEEN_KEY)?
+                .and_then(|text| text.parse::<i64>().ok());
+            for fire in
+                seen.map_or_else(Vec::new, |seen| closed_gap(&jobs, seen, now, &MacLocalTime))
+            {
+                let entry = random_bytes()
+                    .ok()
+                    .and_then(|bytes| skipped_entry(&fire, RunUid::from_bytes(bytes)));
+                if let Some(entry) = entry {
+                    store.skip_run(&entry)?;
+                }
+            }
+            store.set_meta(SEEN_KEY, &now.to_string())?;
+            store.trim_runs(now).map(|_| ())
+        });
+    }
+
+    /// Notes the time the scheduler last looked, so a later start can tell what fell while Rustle was closed.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `now` - The current time in Unix milliseconds.
+    pub fn note_seen(cx: &App, now: i64) {
+        if let Some(recorder) = cx.try_global::<Recorder>() {
+            recorder.write(move |library| {
+                library
+                    .store_mut()
+                    .set_meta(SEEN_KEY, &now.to_string())
+                    .ok();
+                Ok(())
+            });
+        }
+    }
+
+    /// Notes the time at quit while any job is scheduled.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    pub fn note_quit(cx: &App) {
+        if Self::jobs(cx).iter().any(|job| job.schedule.is_on()) {
+            Self::note_seen(cx, now_ms());
+        }
     }
 
     /// Applies the history limits, then loads the jobs again.

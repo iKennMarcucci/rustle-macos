@@ -18,6 +18,7 @@ use super::history::{folded_contains, section};
 use super::job_form::{JobForm, Seed};
 use super::run_history::RunMenu;
 use super::runs::job_line;
+use super::schedule::next_run_line;
 use crate::jobs::center::{JobCenter, Load};
 use crate::recorder::now_ms;
 
@@ -680,8 +681,13 @@ impl Workspace {
         let uid = job.uid;
         let run = self.job_run(&uid);
         let stored = JobCenter::latest(cx, &uid);
-        let (line, status) = job_line(cx.language(), run, stored.as_ref(), now_ms());
+        let now = now_ms();
+        let (line, status) = job_line(cx.language(), run, stored.as_ref(), now);
         let live = run.filter(|run| run.is_live());
+        let line = match (live, self.next_fire(&uid)) {
+            (None, Some(at)) => next_run_line(cx.language(), now, at),
+            _ => line,
+        };
         let controls = match live {
             Some(run) => self.render_run_controls(run, "job-row-controls", cx),
             None => IconButton::new(("job-play", index), Icon::Play, cx.tr(Text::RunJob))
@@ -867,7 +873,13 @@ impl Workspace {
                                     .text_size(px(font_size::XS))
                                     .text_color(theme.text.tertiary.hsla())
                                     .child(job_summary(language, job)),
-                            ),
+                            )
+                            .children(self.next_fire(&job.uid).map(|at| {
+                                div()
+                                    .text_size(px(font_size::XS))
+                                    .text_color(theme.text.secondary.hsla())
+                                    .child(next_run_line(language, now_ms(), at))
+                            })),
                     )
                     .child(
                         div()

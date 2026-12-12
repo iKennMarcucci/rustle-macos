@@ -3,7 +3,7 @@
 use rustle_core::i18n::Language;
 use rustle_jobs::{
     Civil, CronError, CronExpr, CronField, Every, FixedOffset, LocalTime, MAX_MISSED, Schedule,
-    Timing, Unit, civil_utc, describe, missed, next_fire,
+    Timing, Unit, civil_utc, describe, missed, next_fire, when,
 };
 
 const HOUR: i64 = 3600;
@@ -343,4 +343,29 @@ fn schedules_are_described_in_both_languages() {
         assert_eq!(describe(&schedule, Language::En), en);
         assert_eq!(describe(&schedule, Language::Es), es);
     }
+}
+
+#[test]
+fn coming_moments_read_relative_to_today() {
+    let now = civil_utc(utc(2026, 12, 11, 22, 5) / 1000);
+    let at = |year, month, day, hour, minute| civil_utc(utc(year, month, day, hour, minute) / 1000);
+    let cases = [
+        (at(2026, 12, 11, 23, 30), "today 23:30", "hoy 23:30"),
+        (at(2026, 12, 12, 9, 0), "tomorrow 09:00", "mañana 09:00"),
+        (at(2026, 12, 15, 14, 30), "Tue 14:30", "mar 14:30"),
+        (at(2026, 12, 17, 7, 5), "Thu 07:05", "jue 07:05"),
+        (at(2026, 12, 18, 7, 5), "Dec 18, 07:05", "18 dic, 07:05"),
+        (
+            at(2027, 1, 4, 0, 0),
+            "Jan 4 2027, 00:00",
+            "4 ene 2027, 00:00",
+        ),
+    ];
+    for (moment, en, es) in cases {
+        assert_eq!(when(Language::En, &now, &moment), en);
+        assert_eq!(when(Language::Es, &now, &moment), es);
+    }
+    let late = civil_utc(utc(2026, 12, 31, 23, 50) / 1000);
+    let new_year = civil_utc(utc(2027, 1, 1, 0, 10) / 1000);
+    assert_eq!(when(Language::En, &late, &new_year), "tomorrow 00:10");
 }

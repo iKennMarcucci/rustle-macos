@@ -7,8 +7,10 @@ use rustle_core::format;
 use rustle_core::i18n::{Language, Text};
 use rustle_core::metrics::{font_size, font_weight, size, spacing, terminal_font};
 use rustle_jobs::{
-    EnvVar, Field, Job, JobUid, MAX_ENV, MAX_STEPS, Mode, Policy, Problem, Schedule, Step, Variable,
+    EnvVar, Every, Field, Job, JobUid, MAX_ENV, MAX_STEPS, Mode, Policy, Problem, Schedule, Step,
+    Unit, Variable, next_fire,
 };
+use rustle_macos::MacLocalTime;
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::field::{Field as LabeledField, FieldMessage};
 use rustle_ui::icon::Icon;
@@ -21,6 +23,7 @@ use rustle_ui::switch::Switch;
 
 use super::Workspace;
 use super::jobs::{JobChange, JobConfirm};
+use super::schedule::next_run_line;
 use crate::jobs::center::new_job_uid;
 use crate::recorder::now_ms;
 
@@ -28,6 +31,8 @@ const FORM_CONTEXT: &str = "JobForm";
 const DEFAULT_RETRIES: &str = "2";
 const ENV_NAME_WIDTH: f32 = 112.0;
 const RETRIES_WIDTH: f32 = 56.0;
+const DEFAULT_EVERY: &str = "15";
+const UNITS: [Unit; 3] = [Unit::Minutes, Unit::Hours, Unit::Days];
 const MAX_TAB_HOPS: usize = 512;
 
 actions!(jobs, [SaveJob, CancelJob, NextJobField, PreviousJobField]);
@@ -49,6 +54,42 @@ enum Source {
     Cwd,
     EnvName(u64),
     EnvValue(u64),
+    Amount,
+    Cron,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScheduleKind {
+    Off,
+    Every,
+    Cron,
+}
+
+impl ScheduleKind {
+    const ALL: [ScheduleKind; 3] = [ScheduleKind::Off, ScheduleKind::Every, ScheduleKind::Cron];
+
+    /// Returns the kind of a stored schedule.
+    ///
+    /// # Arguments
+    /// * `schedule` - The schedule.
+    ///
+    /// # Returns
+    /// Off, Every or Cron.
+    fn of(schedule: &Schedule) -> Self {
+        match schedule {
+            Schedule::Off => ScheduleKind::Off,
+            Schedule::Every(_) => ScheduleKind::Every,
+            Schedule::Cron(_) => ScheduleKind::Cron,
+        }
+    }
+
+    /// Returns the kind's position in the segmented control.
+    ///
+    /// # Returns
+    /// 0, 1 or 2.
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +133,7 @@ pub(super) struct Touched {
     pub(super) steps: bool,
     pub(super) commands: Vec<bool>,
     pub(super) env_names: Vec<bool>,
+    pub(super) schedule: bool,
 }
 
 impl Touched {
@@ -110,6 +152,7 @@ impl Touched {
                 Problem::NoSteps => self.steps,
                 Problem::CommandEmpty(index) => edited(&self.commands, *index),
                 Problem::EnvNameEmpty(index) => edited(&self.env_names, *index),
+                Problem::Schedule(_) => self.schedule,
                 _ => true,
             }
     }
@@ -255,6 +298,12 @@ pub(super) struct JobForm {
     cwd: Entity<TextInput>,
     env: Vec<EnvRow>,
     mode: Mode,
+    schedule_kind: ScheduleKind,
+    amount: Entity<TextInput>,
+    unit: Unit,
+    cron: Entity<TextInput>,
+    schedule_edited: bool,
+    opened_ms: i64,
     name_edited: bool,
     steps_edited: bool,
     tried: bool,
@@ -331,8 +380,53 @@ impl JobForm {
             .collect();
         job.cwd = read(&self.cwd).trim().to_string();
         job.mode = self.mode;
+        job.schedule = self.schedule_at(cx, self.opened_ms);
         job.normalize_variables();
         job
+    }
+
+    /// Builds the schedule the form describes.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `anchor_ms` - Where a new or changed interval starts counting.
+    ///
+    /// # Returns
+    /// The schedule; an interval the job already had keeps its anchor.
+    fn schedule_at(&self, cx: &App, anchor_ms: i64) -> Schedule {
+        match self.schedule_kind {
+            ScheduleKind::Off => Schedule::Off,
+            ScheduleKind::Cron => Schedule::Cron(self.cron.read(cx).text().trim().to_string()),
+            ScheduleKind::Every => {
+                let amount = self.amount.read(cx).text().trim().parse().unwrap_or(0);
+                let anchor_ms = match &self.base.schedule {
+                    Schedule::Every(kept) if kept.amount == amount && kept.unit == self.unit => {
+                        kept.anchor_ms
+                    }
+                    _ => anchor_ms,
+                };
+                Schedule::Every(Every {
+                    amount,
+                    unit: self.unit,
+                    anchor_ms,
+                })
+            }
+        }
+    }
+
+    /// Says when the schedule the form describes would run next if saved now.
+    ///
+    /// # Arguments
+    /// * `language` - The display language.
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// Text such as `Next run: today 14:30`, or `None` when unscheduled or not valid yet.
+    fn next_run(&self, language: Language, cx: &App) -> Option<String> {
+        let now = now_ms();
+        let timing = self.schedule_at(cx, now).timing().ok().flatten()?;
+        let at = next_fire(&timing, now, &MacLocalTime)?;
+        Some(next_run_line(language, now, at))
     }
 
     /// Tells whether the form differs from what it opened with.
@@ -357,6 +451,7 @@ impl JobForm {
             steps: self.steps_edited,
             commands: self.steps.iter().map(|card| card.edited).collect(),
             env_names: self.env.iter().map(|row| row.edited).collect(),
+            schedule: self.schedule_edited,
         }
     }
 }
@@ -560,6 +655,20 @@ impl Workspace {
             cx,
         );
         let (cwd, on_cwd) = job_input(cwd_hint, &base.cwd, true, Source::Cwd, cx);
+        let (every, unit, expression) = match &base.schedule {
+            Schedule::Every(every) => (every.amount.to_string(), every.unit, String::new()),
+            Schedule::Cron(text) => (DEFAULT_EVERY.to_string(), Unit::Minutes, text.clone()),
+            Schedule::Off => (DEFAULT_EVERY.to_string(), Unit::Minutes, String::new()),
+        };
+        let (amount, on_amount) =
+            job_input(DEFAULT_EVERY.into(), &every, false, Source::Amount, cx);
+        let (cron, on_cron) = job_input(
+            cx.tr(Text::CronPlaceholder).into(),
+            &expression,
+            true,
+            Source::Cron,
+            cx,
+        );
         let mut next_key = 0;
         let steps = base
             .steps
@@ -588,6 +697,12 @@ impl Workspace {
             editing,
             initial: base.clone(),
             mode: base.mode,
+            schedule_kind: ScheduleKind::of(&base.schedule),
+            amount,
+            unit,
+            cron,
+            schedule_edited: false,
+            opened_ms: now_ms(),
             base,
             name,
             description,
@@ -600,7 +715,7 @@ impl Workspace {
             steps_edited: false,
             tried: false,
             next_key,
-            _subscriptions: vec![on_name, on_description, on_cwd],
+            _subscriptions: vec![on_name, on_description, on_cwd, on_amount, on_cron],
         };
         form.initial = form.draft(cx);
         self.jobs.form = Some(form);
@@ -631,6 +746,7 @@ impl Workspace {
                     row.edited = true;
                 }
             }
+            Source::Amount | Source::Cron => form.schedule_edited = true,
             Source::Description | Source::Retries | Source::Default | Source::Cwd => {}
         }
         if matches!(
@@ -690,10 +806,15 @@ impl Workspace {
             .filter(|problem| touched.shows(problem))
             .collect();
         let owns = |field: Field| shown.iter().any(|problem| problem.field() == field);
+        let schedule = shown
+            .iter()
+            .any(|problem| matches!(problem, Problem::Schedule(_)));
         let mut marks = vec![
             (form.name.clone(), owns(Field::Name)),
             (form.description.clone(), owns(Field::Description)),
             (form.cwd.clone(), owns(Field::Cwd)),
+            (form.amount.clone(), schedule),
+            (form.cron.clone(), schedule),
         ];
         for (index, card) in form.steps.iter().enumerate() {
             let command = shown.iter().any(|problem| command_problem(problem, index));
@@ -728,11 +849,12 @@ impl Workspace {
         let Some(form) = self.jobs.form.as_ref() else {
             return;
         };
+        let now = now_ms();
         let mut job = form.draft(cx);
+        job.schedule = form.schedule_at(cx, now);
         if !job.problems().is_empty() || self.jobs.saving {
             return;
         }
-        let now = now_ms();
         if form.editing.is_none() {
             job.created_ms = now;
         }
@@ -956,6 +1078,45 @@ impl Workspace {
             } else {
                 Mode::Background
             };
+            cx.notify();
+        }
+    }
+
+    /// Picks whether and how the job runs on its own, focusing the field the choice needs.
+    ///
+    /// # Arguments
+    /// * `index` - 0 for off, 1 for an interval, 2 for a cron expression.
+    /// * `window` - The main window.
+    /// * `cx` - The view's context.
+    fn set_schedule_kind(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.jobs.form.as_mut() else {
+            return;
+        };
+        form.schedule_kind = ScheduleKind::ALL
+            .get(index)
+            .copied()
+            .unwrap_or(ScheduleKind::Off);
+        let field = match form.schedule_kind {
+            ScheduleKind::Every => Some(form.amount.clone()),
+            ScheduleKind::Cron => Some(form.cron.clone()),
+            ScheduleKind::Off => None,
+        };
+        if let Some(field) = field {
+            field.focus_handle(cx).focus(window, cx);
+        }
+        self.refresh_job_invalid(cx);
+        cx.notify();
+    }
+
+    /// Picks the unit of the interval.
+    ///
+    /// # Arguments
+    /// * `index` - 0 for minutes, 1 for hours, 2 for days.
+    /// * `cx` - The view's context.
+    fn set_schedule_unit(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(form) = self.jobs.form.as_mut() {
+            form.unit = UNITS.get(index).copied().unwrap_or(Unit::Minutes);
+            self.refresh_job_invalid(cx);
             cx.notify();
         }
     }
@@ -1248,6 +1409,25 @@ impl Workspace {
             .map(|option| SharedString::from(cx.tr(option)))
             .collect();
         let mode = usize::from(form.mode == Mode::Background);
+        let kinds = [Text::ScheduleOff, Text::ScheduleEvery, Text::ScheduleCron]
+            .into_iter()
+            .map(|option| SharedString::from(cx.tr(option)))
+            .collect();
+        let units = [Text::UnitMinutes, Text::UnitHours, Text::UnitDays]
+            .into_iter()
+            .map(|option| SharedString::from(cx.tr(option)))
+            .collect();
+        let kind = form.schedule_kind;
+        let unit = UNITS
+            .iter()
+            .position(|unit| *unit == form.unit)
+            .unwrap_or(0);
+        let schedule_message = message(Field::Schedule).or_else(|| {
+            form.next_run(language, cx)
+                .map(|line| FieldMessage::Hint(line.into()))
+        });
+        let (amount, cron) = (form.amount.clone(), form.cron.clone());
+        let (on_kind, on_unit) = (cx.entity().downgrade(), cx.entity().downgrade());
         let editing = form.editing;
         let title = if editing.is_some() {
             Text::EditJob
@@ -1382,7 +1562,50 @@ impl Workspace {
                                 .ok();
                         }),
                     ))
-                    .children(message_line(message(Field::Schedule), cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(spacing::S6))
+                            .child(form_label(cx.tr(Text::JobSchedule), cx))
+                            .child(
+                                Segmented::new("job-schedule", kinds, kind.index()).on_select(
+                                    move |index, window, cx| {
+                                        on_kind
+                                            .update(cx, |this, cx| {
+                                                this.set_schedule_kind(*index, window, cx)
+                                            })
+                                            .ok();
+                                    },
+                                ),
+                            )
+                            .when(kind == ScheduleKind::Every, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(spacing::S6))
+                                        .child(div().w(px(RETRIES_WIDTH)).child(amount))
+                                        .child(
+                                            Segmented::new("job-schedule-unit", units, unit)
+                                                .on_select(move |index, _, cx| {
+                                                    on_unit
+                                                        .update(cx, |this, cx| {
+                                                            this.set_schedule_unit(*index, cx)
+                                                        })
+                                                        .ok();
+                                                }),
+                                        ),
+                                )
+                            })
+                            .when(kind == ScheduleKind::Cron, |el| {
+                                el.child(cron).children(message_line(
+                                    Some(FieldMessage::Hint(cx.tr(Text::CronHint).into())),
+                                    cx,
+                                ))
+                            })
+                            .children(message_line(schedule_message, cx)),
+                    ),
             )
             .child(
                 div()
@@ -1509,6 +1732,15 @@ mod tests {
         assert!(fresh.shows(&Problem::CommandMultiline(0)));
         assert!(fresh.shows(&Problem::EnvNameInvalid(3)));
         assert!(fresh.shows(&Problem::CwdRelative));
+        let interval = Problem::Schedule(rustle_jobs::ScheduleError::Interval);
+        assert!(!fresh.shows(&interval));
+        assert!(fresh.shows(&Problem::ScheduleWithSecret));
+        assert!(fresh.shows(&Problem::ScheduleNeedsDefault(0)));
+        let typed = Touched {
+            schedule: true,
+            ..Touched::default()
+        };
+        assert!(typed.shows(&interval));
     }
 
     #[test]

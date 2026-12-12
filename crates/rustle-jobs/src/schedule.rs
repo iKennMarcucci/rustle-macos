@@ -319,6 +319,46 @@ pub fn missed(timing: &Timing, from_ms: i64, to_ms: i64, zone: &dyn LocalTime) -
     count
 }
 
+/// Says when a coming moment is, relative to now, in the user's wall-clock time.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `now` - The current local date and time.
+/// * `at` - The moment's local date and time.
+///
+/// # Returns
+/// Text such as `today 14:30`, `tomorrow 09:00`, `Fri 14:30` or `Mar 3, 14:30`.
+pub fn when(language: Language, now: &Civil, at: &Civil) -> String {
+    const EN_DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const ES_DAYS: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+    const EN_MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const ES_MONTHS: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let time = format!("{:02}:{:02}", at.hour, at.minute);
+    let days =
+        days_from_civil(at.year, at.month, at.day) - days_from_civil(now.year, now.month, now.day);
+    let weekday = usize::from(at.weekday % 7);
+    let month = usize::from(at.month.clamp(1, 12) - 1);
+    let year = if at.year == now.year {
+        String::new()
+    } else {
+        format!(" {}", at.year)
+    };
+    match (language, days) {
+        (Language::En, 0) => format!("today {time}"),
+        (Language::Es, 0) => format!("hoy {time}"),
+        (Language::En, 1) => format!("tomorrow {time}"),
+        (Language::Es, 1) => format!("mañana {time}"),
+        (Language::En, 2..=6) => format!("{} {time}", EN_DAYS[weekday]),
+        (Language::Es, 2..=6) => format!("{} {time}", ES_DAYS[weekday]),
+        (Language::En, _) => format!("{} {}{year}, {time}", EN_MONTHS[month], at.day),
+        (Language::Es, _) => format!("{} {}{year}, {time}", at.day, ES_MONTHS[month]),
+    }
+}
+
 /// Describes a schedule in words.
 ///
 /// # Arguments

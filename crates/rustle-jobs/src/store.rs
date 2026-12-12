@@ -92,7 +92,7 @@ pub trait JobStore {
         finished_ms: i64,
     ) -> Result<(), JobStoreError>;
 
-    /// Logs scheduled runs that did not happen.
+    /// Logs skipped scheduled runs, adding to the job's newest entry when it was skipped alike.
     ///
     /// # Arguments
     /// * `skipped` - The job, the reason, how many fires and when.

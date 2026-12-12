@@ -336,6 +336,15 @@ pub enum Text {
     OutputNotKept,
     OutputMissing,
     StepNotRun,
+    ScheduleOff,
+    ScheduleEvery,
+    ScheduleCron,
+    UnitMinutes,
+    UnitHours,
+    UnitDays,
+    CronHint,
+    NextRun,
+    CronPlaceholder,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -640,6 +649,17 @@ fn english(key: Text) -> &'static str {
         Text::OutputNotKept => "Earlier output was not kept: this run reached its 10 MB limit",
         Text::OutputMissing => "No output was kept for this step",
         Text::StepNotRun => "This step did not run",
+        Text::ScheduleOff => "Off",
+        Text::ScheduleEvery => "Every",
+        Text::ScheduleCron => "Cron",
+        Text::UnitMinutes => "minutes",
+        Text::UnitHours => "hours",
+        Text::UnitDays => "days",
+        Text::CronHint => {
+            "minute · hour · day · month · weekday, e.g. 0 9 * * 1-5 runs weekdays at 09:00"
+        }
+        Text::NextRun => "Next run",
+        Text::CronPlaceholder => "0 9 * * 1-5",
     }
 }
 
@@ -934,6 +954,17 @@ fn spanish(key: Text) -> &'static str {
         }
         Text::OutputMissing => "No se guardó la salida de este paso",
         Text::StepNotRun => "Este paso no se ejecutó",
+        Text::ScheduleOff => "No",
+        Text::ScheduleEvery => "Cada",
+        Text::ScheduleCron => "Cron",
+        Text::UnitMinutes => "minutos",
+        Text::UnitHours => "horas",
+        Text::UnitDays => "días",
+        Text::CronHint => {
+            "minuto · hora · día · mes · día de la semana; p. ej. 0 9 * * 1-5 corre de lunes a viernes a las 09:00"
+        }
+        Text::NextRun => "Próxima ejecución",
+        Text::CronPlaceholder => "0 9 * * 1-5",
     }
 }
 

@@ -6,6 +6,7 @@ mod play;
 mod rc;
 mod run_history;
 mod runs;
+mod schedule;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -49,6 +50,7 @@ use history::History;
 use job_form::Seed;
 use jobs::JobsTab;
 use runs::{RunConfirm, Runs};
+use schedule::Schedules;
 
 const SIDEBAR_DRAG: &str = "sidebar";
 const SPLIT_DRAG_PREFIX: &str = "split:";
@@ -277,6 +279,7 @@ pub struct Workspace {
     aliases: AliasTab,
     jobs: JobsTab,
     runs: Runs,
+    schedules: Schedules,
     toasts: Entity<ToastStack>,
     _subscriptions: Vec<Subscription>,
 }
@@ -330,7 +333,10 @@ impl Workspace {
                 let InputEvent::Changed(text) = event;
                 this.search_changed(text, cx);
             }),
-            cx.observe_global::<JobCenter>(|_: &mut Self, cx| cx.notify()),
+            cx.observe_global_in::<JobCenter>(window, |this: &mut Self, window, cx| {
+                this.sync_scheduler(window, cx);
+                cx.notify();
+            }),
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -348,6 +354,7 @@ impl Workspace {
             aliases: AliasTab::new(cx.focus_handle()),
             jobs: JobsTab::new(cx.focus_handle()),
             runs: Runs::new(cx.focus_handle()),
+            schedules: Schedules::default(),
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };

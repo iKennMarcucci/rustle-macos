@@ -505,7 +505,7 @@ impl Workspace {
             .unwrap_or(DEFAULT_SIZE);
         let palette = palette(cx.theme());
         let notice = cx.tr(Text::EnvNotCaptured).to_string();
-        let open = job.mode == Mode::Visible && trigger == Trigger::Manual;
+        let show = (job.mode == Mode::Visible).then_some(trigger == Trigger::Manual);
         let now = Instant::now();
         self.runs
             .list
@@ -555,7 +555,7 @@ impl Workspace {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.launch_run(uid, trigger, spec, open, window, cx)
+                this.launch_run(uid, trigger, spec, show, window, cx)
             })
             .ok();
         })
@@ -569,7 +569,7 @@ impl Workspace {
     /// * `uid` - The run.
     /// * `trigger` - Manual or scheduled.
     /// * `spec` - What to run.
-    /// * `open` - True to open and show the run's session.
+    /// * `show` - Opens the run's session, giving it the keyboard when true; `None` opens nothing.
     /// * `window` - The main window.
     /// * `cx` - The view's context.
     fn launch_run(
@@ -577,7 +577,7 @@ impl Workspace {
         uid: RunUid,
         trigger: Trigger,
         spec: RunSpec,
-        open: bool,
+        show: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -611,8 +611,8 @@ impl Workspace {
                     run._bridge = Some(bridge);
                 }
                 JobCenter::reload(cx);
-                if open {
-                    self.open_run_session(uid, true, window, cx);
+                if let Some(activate) = show {
+                    self.open_run_session(uid, activate, window, cx);
                 }
             }
             Err(error) => {
