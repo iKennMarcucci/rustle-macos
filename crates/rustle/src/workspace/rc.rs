@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Window, div,
     prelude::*, px,
 };
-use rustle_alias::{RC_LINE, RcShell, RcState, RcStatus, offer_rc, set_rc};
+use rustle_alias::{AliasFs, RC_LINE, RcShell, RcState, RcStatus, offer_rc, set_rc};
 use rustle_core::i18n::Text;
 use rustle_core::metrics::{font_size, radius, spacing, terminal_font};
 use rustle_pty::home_dir;
@@ -178,7 +178,29 @@ pub(super) fn rc_label(entry: &RcEntry, home: &str) -> String {
     }
 }
 
-/// Writes every change, then reads the files again.
+/// Adds or removes Rustle's line in each file.
+///
+/// # Arguments
+/// * `fs` - The file system.
+/// * `changes` - The files to change and whether the line goes in.
+///
+/// # Returns
+/// The files that could not be changed, with the reason.
+pub(super) fn apply_rc_changes(
+    fs: &dyn AliasFs,
+    changes: &[(PathBuf, bool)],
+) -> Vec<(PathBuf, String)> {
+    changes
+        .iter()
+        .filter_map(|(path, on)| {
+            set_rc(fs, path, *on)
+                .err()
+                .map(|error| (path.clone(), error.message))
+        })
+        .collect()
+}
+
+/// Writes every change to the user's files, then reads them again.
 ///
 /// # Arguments
 /// * `changes` - The files to change and whether the line goes in.
@@ -186,15 +208,7 @@ pub(super) fn rc_label(entry: &RcEntry, home: &str) -> String {
 /// # Returns
 /// The files that could not be changed with the reason, and the fresh states.
 fn run_rc_changes(changes: &[(PathBuf, bool)]) -> (Vec<(PathBuf, String)>, Vec<RcEntry>) {
-    let errors = changes
-        .iter()
-        .filter_map(|(path, on)| {
-            set_rc(&FileAliasFs, path, *on)
-                .err()
-                .map(|error| (path.clone(), error.message))
-        })
-        .collect();
-    (errors, read_user_rc())
+    (apply_rc_changes(&FileAliasFs, changes), read_user_rc())
 }
 
 impl Workspace {
