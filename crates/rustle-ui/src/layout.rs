@@ -3,11 +3,56 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, SharedString, Styled,
     Window, div, point, prelude::*, px,
 };
-use rustle_core::metrics::size;
+use rustle_core::metrics::{radius, size, spacing};
 
 use crate::state::{ToHsla, UiExt};
 
 const THUMB_MARGIN: f32 = 2.0;
+
+#[derive(IntoElement)]
+pub struct Card {
+    children: Vec<AnyElement>,
+}
+
+impl Card {
+    /// Creates an empty bordered card for a group of related controls.
+    ///
+    /// # Returns
+    /// The card.
+    pub fn new() -> Self {
+        Self {
+            children: Vec::new(),
+        }
+    }
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParentElement for Card {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Card {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(spacing::S8))
+            .p(px(spacing::S8))
+            .rounded(px(radius::CONTROL + 2.0))
+            .bg(theme.surface[1].hsla())
+            .border_1()
+            .border_color(theme.border.subtle.hsla())
+            .children(self.children)
+    }
+}
 
 pub struct DragGhost;
 

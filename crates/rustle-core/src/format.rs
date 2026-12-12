@@ -81,6 +81,53 @@ pub fn commands(language: Language, count: u64) -> String {
     }
 }
 
+/// Counts job steps in words.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `count` - How many.
+///
+/// # Returns
+/// Text such as `1 step` or `3 pasos`.
+pub fn steps(language: Language, count: usize) -> String {
+    match (language, count) {
+        (Language::En, 1) => "1 step".to_string(),
+        (Language::En, _) => format!("{count} steps"),
+        (Language::Es, 1) => "1 paso".to_string(),
+        (Language::Es, _) => format!("{count} pasos"),
+    }
+}
+
+/// Names a step by its position.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `number` - The position, counted from 1.
+///
+/// # Returns
+/// Text such as `Step 2` or `Paso 2`.
+pub fn step_title(language: Language, number: usize) -> String {
+    match language {
+        Language::En => format!("Step {number}"),
+        Language::Es => format!("Paso {number}"),
+    }
+}
+
+/// Names the copy a duplicated job starts as.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The original job's name.
+///
+/// # Returns
+/// Text such as `Deploy copy` or `Deploy (copia)`.
+pub fn job_copy(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} copy"),
+        Language::Es => format!("{name} (copia)"),
+    }
+}
+
 /// Describes how much of the storage limit is in use.
 ///
 /// # Arguments

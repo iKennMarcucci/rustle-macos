@@ -14,7 +14,7 @@ use rustle_ui::field::{Field, FieldMessage};
 use rustle_ui::icon::Icon;
 use rustle_ui::input::TextInput;
 use rustle_ui::kbd::Kbd;
-use rustle_ui::layout::{ResizeDrag, ResizeHandle, ScrollArea, clamp_panel};
+use rustle_ui::layout::{Card, ResizeDrag, ResizeHandle, ScrollArea, clamp_panel};
 use rustle_ui::list::{EmptyState, ListRow, Segmented, Status, StatusDot, TabSpec, TabStrip};
 use rustle_ui::overlay::{
     MenuAction, MenuEntry, Modal, PopoverMenu, ToastKind, ToastStack, toast_stack,
@@ -409,6 +409,12 @@ impl Gallery {
             (Icon::More, Text::ShowMenu),
             (Icon::Play, Text::Running),
             (Icon::Stop, Text::Stopped),
+            (Icon::Pause, Text::Paused),
+            (Icon::Clock, Text::JobSchedule),
+            (Icon::ArrowUp, Text::MoveUp),
+            (Icon::ArrowDown, Text::MoveDown),
+            (Icon::History, Text::JobRuns),
+            (Icon::Duplicate, Text::Duplicate),
         ];
         div()
             .flex()
@@ -564,6 +570,14 @@ impl Gallery {
                 "deploy@10.0.4.12",
                 StatusDot::new(Status::Connected)
                     .label(cx.tr(Text::Connected))
+                    .into_any_element(),
+            ),
+            (
+                Icon::Jobs,
+                "nightly backup",
+                "rsync -a ~/work /Volumes/backup",
+                StatusDot::new(Status::Warning)
+                    .label(cx.tr(Text::WithFailures))
                     .into_any_element(),
             ),
             (
@@ -785,6 +799,32 @@ impl Gallery {
                         self.list_scroll.clone(),
                         lines,
                     )),
+            )
+            .child(
+                div().w(px(280.0)).child(
+                    Card::new()
+                        .child(
+                            div()
+                                .text_size(px(font_size::SM))
+                                .text_color(theme.text.secondary.hsla())
+                                .child(format::step_title(cx.language(), 1)),
+                        )
+                        .child(
+                            div()
+                                .font_family(terminal_font::FAMILY)
+                                .text_size(px(font_size::SM))
+                                .child("npm run build"),
+                        )
+                        .child(Segmented::new(
+                            "gallery-policy",
+                            vec![
+                                cx.tr(Text::PolicyStop).into(),
+                                cx.tr(Text::PolicyContinue).into(),
+                                cx.tr(Text::PolicyRetry).into(),
+                            ],
+                            2,
+                        )),
+                ),
             )
     }
 }

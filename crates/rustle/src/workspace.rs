@@ -1,5 +1,7 @@
 mod aliases;
 mod history;
+mod job_form;
+mod jobs;
 mod rc;
 
 use std::path::PathBuf;
@@ -34,11 +36,14 @@ use crate::actions::{
 };
 use crate::aliases::AliasBook;
 use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
+use crate::jobs::center::JobCenter;
 use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
 
 use aliases::AliasTab;
 use history::History;
+use job_form::Seed;
+use jobs::JobsTab;
 
 const SIDEBAR_DRAG: &str = "sidebar";
 const SPLIT_DRAG_PREFIX: &str = "split:";
@@ -264,6 +269,7 @@ pub struct Workspace {
     search: Entity<TextInput>,
     history: History,
     aliases: AliasTab,
+    jobs: JobsTab,
     toasts: Entity<ToastStack>,
     _subscriptions: Vec<Subscription>,
 }
@@ -275,6 +281,7 @@ pub struct Workspace {
 pub fn bind_keys(cx: &mut App) {
     history::bind_keys(cx);
     aliases::bind_keys(cx);
+    job_form::bind_keys(cx);
 }
 
 impl Workspace {
@@ -330,10 +337,12 @@ impl Workspace {
             search,
             history: History::new(cx.focus_handle()),
             aliases: AliasTab::new(cx.focus_handle()),
+            jobs: JobsTab::new(cx.focus_handle()),
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };
         workspace.watch_store(opened, cx);
+        JobCenter::reload(cx);
         workspace.new_session(false, window, cx);
         workspace
     }
@@ -900,6 +909,9 @@ impl Workspace {
             AliasBook::reload(cx);
             self.refresh_rc(cx);
         }
+        if tab == SidebarTab::Jobs {
+            JobCenter::reload(cx);
+        }
         if !self.sidebar_open {
             self.toggle_sidebar(cx);
         }
@@ -915,7 +927,8 @@ impl Workspace {
         match self.tab {
             SidebarTab::Sessions => self.new_session(false, window, cx),
             SidebarTab::Alias => self.open_alias_form(None, window, cx),
-            _ => self.coming_soon(cx),
+            SidebarTab::Jobs => self.open_job_form(Seed::New, window, cx),
+            SidebarTab::Control => self.coming_soon(cx),
         }
     }
 
@@ -1014,7 +1027,8 @@ impl Workspace {
                 self.render_sessions(cx)
             }
             SidebarTab::Alias => self.render_aliases(cx),
-            _ => self.render_empty_state(cx),
+            SidebarTab::Jobs => self.render_jobs(cx),
+            SidebarTab::Sessions | SidebarTab::Control => self.render_empty_state(cx),
         }
     }
 
@@ -1064,7 +1078,12 @@ impl Workspace {
             .collect();
         let (_, _, action) = self.tab.empty_texts();
         let entity = cx.entity().downgrade();
-        let form_open = self.tab == SidebarTab::Alias && self.aliases.editing();
+        let page = match self.tab {
+            SidebarTab::Alias if self.aliases.editing() => Some(self.render_alias_form(cx)),
+            SidebarTab::Jobs => self.render_job_page(cx),
+            SidebarTab::Sessions | SidebarTab::Alias | SidebarTab::Control => None,
+        };
+        let form_open = page.is_some();
         let inner = div()
             .w(width)
             .h_full()
@@ -1094,7 +1113,7 @@ impl Workspace {
                     }
                 }),
             )
-            .when(form_open, |el| el.child(self.render_alias_form(cx)))
+            .children(page)
             .when(!form_open, |el| {
                 el.child(self.render_sidebar_header(action, cx))
                     .child(

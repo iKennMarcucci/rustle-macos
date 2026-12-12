@@ -262,6 +262,7 @@ pub struct IconButton {
     icon: Icon,
     label: SharedString,
     selected: bool,
+    disabled: bool,
     size: ButtonSize,
     on_click: Option<ClickHandler>,
 }
@@ -282,9 +283,22 @@ impl IconButton {
             icon,
             label: label.into(),
             selected: false,
+            disabled: false,
             size: ButtonSize::Medium,
             on_click: None,
         }
+    }
+
+    /// Dims the button and ignores clicks on it.
+    ///
+    /// # Arguments
+    /// * `disabled` - True when the action cannot run now.
+    ///
+    /// # Returns
+    /// The icon button.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     /// Marks the button as selected.
@@ -334,11 +348,14 @@ impl RenderOnce for IconButton {
             ButtonSize::Small => size::CONTROL_SM,
             ButtonSize::Medium => size::CONTROL_MD,
         };
-        let color = if self.selected {
+        let color = if self.disabled {
+            theme.text.disabled
+        } else if self.selected {
             theme.text.primary
         } else {
             theme.text.secondary
         };
+        let disabled = self.disabled;
         let (hover, press) = (theme.overlay.hover.hsla(), theme.overlay.press.hsla());
         let ring = focus_ring(theme);
         let label = self.label.clone();
@@ -353,20 +370,22 @@ impl RenderOnce for IconButton {
             .size(px(side))
             .rounded(px(radius::CONTROL))
             .when(self.selected, |el| el.bg(theme.overlay.selected.hsla()))
-            .focusable()
-            .press_keeps_focus()
-            .tab_stop(true)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .active(move |style| style.bg(press))
-            .focus_visible(move |style| style.shadow(ring))
             .tooltip(move |_window, cx| crate::tooltip::Tooltip::view(label.clone(), None, cx))
             .child(IconView::new(self.icon, color.hsla()))
-            .when_some(self.on_click, |el, handler| {
-                el.on_click(move |event, window, cx| {
-                    play_click(cx);
-                    handler(event, window, cx);
-                })
+            .when(!disabled, |el| {
+                el.focusable()
+                    .press_keeps_focus()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(press))
+                    .focus_visible(move |style| style.shadow(ring))
+                    .when_some(self.on_click, |el, handler| {
+                        el.on_click(move |event, window, cx| {
+                            play_click(cx);
+                            handler(event, window, cx);
+                        })
+                    })
             })
     }
 }

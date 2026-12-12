@@ -102,6 +102,14 @@ impl<S: SessionStore> Library<S> {
         &self.store
     }
 
+    /// Returns the underlying store for changes that do not concern sessions.
+    ///
+    /// # Returns
+    /// The store.
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
+    }
+
     /// Repairs the store and applies the limits, as done once at startup.
     ///
     /// # Arguments

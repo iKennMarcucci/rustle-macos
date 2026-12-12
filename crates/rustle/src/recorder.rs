@@ -114,6 +114,19 @@ pub fn now_ms() -> i64 {
     millis(SystemTime::now())
 }
 
+/// Reads 16 bytes from the system random source.
+///
+/// # Returns
+/// The bytes.
+///
+/// # Errors
+/// Returns the I/O error when `/dev/urandom` cannot be read.
+pub fn random_bytes() -> io::Result<[u8; UID_BYTES]> {
+    let mut bytes = [0u8; UID_BYTES];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Draws a new stored-session id from the system random source.
 ///
 /// # Returns
@@ -122,9 +135,7 @@ pub fn now_ms() -> i64 {
 /// # Errors
 /// Returns the I/O error when `/dev/urandom` cannot be read.
 pub fn new_uid() -> io::Result<SessionUid> {
-    let mut bytes = [0u8; UID_BYTES];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(SessionUid::from_bytes(bytes))
+    random_bytes().map(SessionUid::from_bytes)
 }
 
 #[cfg(test)]

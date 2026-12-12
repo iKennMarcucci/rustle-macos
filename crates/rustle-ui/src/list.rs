@@ -17,6 +17,7 @@ pub enum Status {
     Stopped,
     Failed,
     Connected,
+    Warning,
 }
 
 #[derive(IntoElement)]
@@ -61,6 +62,7 @@ impl RenderOnce for StatusDot {
             Status::Stopped => theme.text.tertiary,
             Status::Failed => theme.status.error,
             Status::Connected => theme.status.success,
+            Status::Warning => theme.status.warn,
         };
         div()
             .flex()

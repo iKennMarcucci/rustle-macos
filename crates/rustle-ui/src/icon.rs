@@ -35,6 +35,12 @@ pub enum Icon {
     Value,
     Keyword,
     Suggest,
+    Pause,
+    Clock,
+    ArrowUp,
+    ArrowDown,
+    History,
+    Duplicate,
 }
 
 impl Icon {
@@ -76,6 +82,12 @@ impl Icon {
             Icon::Value => include_bytes!("../../../assets/icons/value.svg"),
             Icon::Keyword => include_bytes!("../../../assets/icons/keyword.svg"),
             Icon::Suggest => include_bytes!("../../../assets/icons/suggest.svg"),
+            Icon::Pause => include_bytes!("../../../assets/icons/pause.svg"),
+            Icon::Clock => include_bytes!("../../../assets/icons/clock.svg"),
+            Icon::ArrowUp => include_bytes!("../../../assets/icons/arrow-up.svg"),
+            Icon::ArrowDown => include_bytes!("../../../assets/icons/arrow-down.svg"),
+            Icon::History => include_bytes!("../../../assets/icons/history.svg"),
+            Icon::Duplicate => include_bytes!("../../../assets/icons/duplicate.svg"),
         }
     }
 }
