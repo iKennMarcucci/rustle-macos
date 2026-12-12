@@ -1,3 +1,4 @@
+mod aliases;
 mod history;
 
 use std::path::PathBuf;
@@ -35,8 +36,8 @@ use crate::chrome::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, drag_area};
 use crate::recorder::{Recorder, new_uid, now_ms};
 use crate::terminal::{PaneEvent, PaneStatus, TerminalPane};
 
+use aliases::AliasTab;
 use history::History;
-pub use history::bind_keys;
 
 const SIDEBAR_DRAG: &str = "sidebar";
 const SPLIT_DRAG_PREFIX: &str = "split:";
@@ -261,8 +262,18 @@ pub struct Workspace {
     sidebar_animating: bool,
     search: Entity<TextInput>,
     history: History,
+    aliases: AliasTab,
     toasts: Entity<ToastStack>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Binds the keys of the sidebar's inline fields and forms.
+///
+/// # Arguments
+/// * `cx` - Application context.
+pub fn bind_keys(cx: &mut App) {
+    history::bind_keys(cx);
+    aliases::bind_keys(cx);
 }
 
 impl Workspace {
@@ -314,6 +325,7 @@ impl Workspace {
             sidebar_animating: false,
             search,
             history: History::new(cx.focus_handle()),
+            aliases: AliasTab::new(cx.focus_handle()),
             toasts: toast_stack(cx),
             _subscriptions: subscriptions,
         };
@@ -880,6 +892,9 @@ impl Workspace {
     /// * `cx` - The view's context.
     fn show_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        if tab == SidebarTab::Alias {
+            AliasBook::reload(cx);
+        }
         if !self.sidebar_open {
             self.toggle_sidebar(cx);
         }
@@ -894,6 +909,7 @@ impl Workspace {
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab {
             SidebarTab::Sessions => self.new_session(false, window, cx),
+            SidebarTab::Alias => self.open_alias_form(None, window, cx),
             _ => self.coming_soon(cx),
         }
     }
@@ -927,6 +943,101 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Renders the tab title and its create buttons.
+    ///
+    /// # Arguments
+    /// * `action` - The create action's label key.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The header row.
+    fn render_sidebar_header(&self, action: Text, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(size::TAB_STRIP))
+            .pl(px(spacing::S12 + spacing::S6))
+            .pr(px(spacing::S8))
+            .child(
+                div()
+                    .text_size(px(font_size::BASE))
+                    .font_weight(FontWeight(font_weight::SEMIBOLD))
+                    .text_color(theme.text.primary.hsla())
+                    .child(cx.tr(self.tab.label())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing::S2))
+                    .when(self.tab == SidebarTab::Sessions, |el| {
+                        el.child(
+                            IconButton::new(
+                                "sidebar-new-menu",
+                                Icon::ChevronDown,
+                                cx.tr(Text::NewSessionOptions),
+                            )
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_add_menu(window.mouse_position(), cx)
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Renders the content of the visible tab below the search field.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The tab's list, or its empty state.
+    fn render_tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        match self.tab {
+            SidebarTab::Sessions if !self.sessions.is_empty() || self.history.has_closed() => {
+                self.render_sessions(cx)
+            }
+            SidebarTab::Alias => self.render_aliases(cx),
+            _ => self.render_empty_state(cx),
+        }
+    }
+
+    /// Renders the visible tab's empty state with its create button.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The centered empty state.
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, body, action) = self.tab.empty_texts();
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                EmptyState::new(self.tab.icon(), cx.tr(title), cx.tr(body)).action(
+                    Button::new("sidebar-empty-action", cx.tr(action))
+                        .icon(Icon::Plus)
+                        .size(ButtonSize::Small)
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// Renders the sidebar: titlebar row, tab strip, header, search and tab content.
     ///
     /// # Arguments
@@ -946,8 +1057,9 @@ impl Workspace {
                 shortcut: Some(format!("⌘{}", index + 1).into()),
             })
             .collect();
-        let (title, body, action) = self.tab.empty_texts();
+        let (_, _, action) = self.tab.empty_texts();
         let entity = cx.entity().downgrade();
+        let form_open = self.tab == SidebarTab::Alias && self.aliases.editing();
         let inner = div()
             .w(width)
             .h_full()
@@ -977,80 +1089,17 @@ impl Workspace {
                     }
                 }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(size::TAB_STRIP))
-                    .pl(px(spacing::S12 + spacing::S6))
-                    .pr(px(spacing::S8))
+            .when(form_open, |el| el.child(self.render_alias_form(cx)))
+            .when(!form_open, |el| {
+                el.child(self.render_sidebar_header(action, cx))
                     .child(
                         div()
-                            .text_size(px(font_size::BASE))
-                            .font_weight(FontWeight(font_weight::SEMIBOLD))
-                            .text_color(theme.text.primary.hsla())
-                            .child(cx.tr(self.tab.label())),
+                            .px(px(spacing::S12))
+                            .pb(px(spacing::S8))
+                            .child(self.search.clone()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(spacing::S2))
-                            .when(self.tab == SidebarTab::Sessions, |el| {
-                                el.child(
-                                    IconButton::new(
-                                        "sidebar-new-menu",
-                                        Icon::ChevronDown,
-                                        cx.tr(Text::NewSessionOptions),
-                                    )
-                                    .size(ButtonSize::Small)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.open_add_menu(window.mouse_position(), cx)
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                IconButton::new("sidebar-new", Icon::Plus, cx.tr(action))
-                                    .size(ButtonSize::Small)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(spacing::S12))
-                    .pb(px(spacing::S8))
-                    .child(self.search.clone()),
-            )
-            .child(
-                if self.tab == SidebarTab::Sessions
-                    && (!self.sessions.is_empty() || self.history.has_closed())
-                {
-                    self.render_sessions(cx)
-                } else {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            EmptyState::new(self.tab.icon(), cx.tr(title), cx.tr(body)).action(
-                                Button::new("sidebar-empty-action", cx.tr(action))
-                                    .icon(Icon::Plus)
-                                    .size(ButtonSize::Small)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
-                                    ),
-                            ),
-                        )
-                        .into_any_element()
-                },
-            );
+                    .child(self.render_tab_body(cx))
+            });
         let outer = div()
             .flex_none()
             .h_full()

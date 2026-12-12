@@ -421,6 +421,25 @@ impl CommandLine {
         self.metadata.as_ref()
     }
 
+    /// Tells whether a name runs a command, builtin or function in this shell.
+    ///
+    /// # Arguments
+    /// * `name` - The name.
+    ///
+    /// # Returns
+    /// True when the latest command list knows it as one of those.
+    pub fn names_command(&self, name: &str) -> bool {
+        let entries = self.commands.entries();
+        entries
+            .binary_search_by(|entry| entry.name.as_str().cmp(name))
+            .is_ok_and(|index| {
+                matches!(
+                    entries[index].kind,
+                    Kind::Command | Kind::Builtin | Kind::Function
+                )
+            })
+    }
+
     /// Returns the cached `PATH` reader shared with background scans.
     ///
     /// # Returns
@@ -1264,6 +1283,30 @@ mod tests {
             Commands::new(&metadata, &Names(names)),
         );
         command
+    }
+
+    #[test]
+    fn names_command_knows_commands_builtins_and_functions_only() {
+        let mut command = CommandLine::new(ShellKind::Zsh);
+        command.set_metadata(ShellMetadata {
+            path: "/bin".to_string(),
+            builtins: vec!["cd".to_string()],
+            functions: vec!["mkcd".to_string()],
+            reserved: vec!["if".to_string()],
+            aliases: vec![("ll".to_string(), "ls -la".to_string())],
+            ..ShellMetadata::default()
+        });
+        let metadata = command.metadata().cloned().unwrap_or_default();
+        command.set_index(
+            CommandIndex::new(&metadata, &Names(&["ls"])),
+            Commands::new(&metadata, &Names(&["ls"])),
+        );
+        assert!(command.names_command("ls"));
+        assert!(command.names_command("cd"));
+        assert!(command.names_command("mkcd"));
+        assert!(!command.names_command("if"));
+        assert!(!command.names_command("ll"));
+        assert!(!command.names_command("nothing"));
     }
 
     fn labels(command: &CommandLine) -> Vec<String> {

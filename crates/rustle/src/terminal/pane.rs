@@ -169,6 +169,7 @@ pub struct TerminalPane {
     recorded_through: u64,
     finished: Vec<(Block, Option<String>)>,
     restored: Option<Vec<Block>>,
+    typed_later: Option<String>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -378,6 +379,7 @@ impl TerminalPane {
             recorded_through: 0,
             finished: Vec::new(),
             restored: None,
+            typed_later: None,
             io: None,
             _subscriptions: subscriptions,
         };
@@ -422,6 +424,73 @@ impl TerminalPane {
     /// True when the menu, ghost text and generators are on.
     pub fn suggestions(&self) -> bool {
         self.command.suggestions()
+    }
+
+    /// Puts text in the command editor in place of what it holds, undoably, focuses the pane and suggests.
+    ///
+    /// # Arguments
+    /// * `text` - The text to type.
+    /// * `window` - The window hosting the pane.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// False when the editor is not taking input, such as while a command runs.
+    pub fn type_command(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editor_active() || self.command.searching() {
+            return false;
+        }
+        self.replace_editor_text(text, cx);
+        self.focus.focus(window, cx);
+        true
+    }
+
+    /// Types text into the command editor once the shell first waits for a command.
+    ///
+    /// # Arguments
+    /// * `text` - The text to type.
+    pub fn type_when_ready(&mut self, text: &str) {
+        self.typed_later = Some(text.to_string());
+    }
+
+    /// Replaces the editor text as one undoable edit and refreshes the suggestions.
+    ///
+    /// # Arguments
+    /// * `text` - The new text.
+    /// * `cx` - The pane's context.
+    fn replace_editor_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let length = self.command.input().text().len();
+        self.command.input_mut().replace(0..length, text);
+        self.menu = None;
+        self.suggest(false, cx);
+        self.view.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Returns the aliases the shell reported at its last prompt.
+    ///
+    /// # Returns
+    /// Name and value pairs, empty before the shell reports or for shells without integration.
+    pub fn shell_aliases(&self) -> Vec<(String, String)> {
+        self.command
+            .metadata()
+            .map(|metadata| metadata.aliases.clone())
+            .unwrap_or_default()
+    }
+
+    /// Tells whether a name already runs a command, builtin or function in this pane's shell.
+    ///
+    /// # Arguments
+    /// * `name` - The name.
+    ///
+    /// # Returns
+    /// True when an alias of that name would hide it.
+    pub fn names_command(&self, name: &str) -> bool {
+        self.command.names_command(name)
     }
 
     /// Turns the menu, ghost text and generators on or off for this pane.
@@ -959,6 +1028,9 @@ impl TerminalPane {
                 }
                 MarkerKind::State | MarkerKind::Clear => {}
             }
+        }
+        if ready && let Some(text) = self.typed_later.take() {
+            self.replace_editor_text(&text, cx);
         }
         if ready
             && let Some(text) = self.command.take_queued()

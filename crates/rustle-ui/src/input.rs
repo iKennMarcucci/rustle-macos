@@ -1,14 +1,14 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, Role,
-    ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
+    Role, ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use rustle_core::metrics::{font_size, radius, size as metric, spacing};
+use rustle_core::metrics::{font_size, radius, size as metric, spacing, terminal_font};
 
 use crate::button::focus_ring;
 use crate::line_edit::LineEdit;
@@ -16,6 +16,7 @@ use crate::state::{ToHsla, UiExt};
 
 const CONTEXT: &str = "RustleInput";
 const CARET_WIDTH: f32 = 1.5;
+const INVALID_RING_ALPHA: f32 = 0.45;
 
 actions!(
     rustle_input,
@@ -92,6 +93,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    invalid: bool,
+    mono: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -120,6 +123,29 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             selecting: false,
+            invalid: false,
+            mono: false,
+        }
+    }
+
+    /// Draws the text in the terminal's monospaced font, for names and commands.
+    ///
+    /// # Returns
+    /// The input.
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
+    /// Marks the content as invalid, which draws the border and focus ring in the error color.
+    ///
+    /// # Arguments
+    /// * `invalid` - True while the content has an error.
+    /// * `cx` - The input's context.
+    pub fn set_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
+        if self.invalid != invalid {
+            self.invalid = invalid;
+            cx.notify();
         }
     }
 
@@ -602,10 +628,23 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let focused = self.focus.is_focused(window);
-        let border = if focused {
+        let border = if self.invalid {
+            theme.status.error
+        } else if focused {
             theme.accent
         } else {
             theme.border.normal
+        };
+        let ring = if self.invalid {
+            vec![BoxShadow {
+                color: theme.status.error.with_alpha(INVALID_RING_ALPHA).hsla(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(metric::FOCUS_RING),
+                inset: false,
+            }]
+        } else {
+            focus_ring(theme)
         };
         div()
             .id("text-input")
@@ -649,7 +688,8 @@ impl Render for TextInput {
             .bg(theme.background.hsla())
             .border_1()
             .border_color(border.hsla())
-            .when(focused, |el| el.shadow(focus_ring(theme)))
+            .when(focused, |el| el.shadow(ring))
+            .when(self.mono, |el| el.font_family(terminal_font::FAMILY))
             .text_size(px(font_size::BASE))
             .text_color(theme.text.primary.hsla())
             .child(

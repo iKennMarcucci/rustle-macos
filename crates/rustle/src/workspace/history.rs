@@ -91,6 +91,14 @@ impl History {
         }
     }
 
+    /// Returns the sidebar's search text, which every tab filters by.
+    ///
+    /// # Returns
+    /// The text as typed.
+    pub(super) fn query(&self) -> &str {
+        &self.query
+    }
+
     /// Tells whether the store holds closed sessions.
     ///
     /// # Returns
@@ -121,7 +129,7 @@ pub fn bind_keys(cx: &mut App) {
 ///
 /// # Returns
 /// True for an empty query or a match.
-fn folded_contains(text: &str, query: &str) -> bool {
+pub(super) fn folded_contains(text: &str, query: &str) -> bool {
     query.is_empty() || text.to_lowercase().contains(&query.to_lowercase())
 }
 
@@ -268,7 +276,7 @@ impl Workspace {
     /// # Arguments
     /// * `window` - The main window.
     /// * `cx` - The view's context.
-    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_pane() {
             Some(pane) => pane.focus_handle(cx).focus(window, cx),
             None => self.focus.focus(window, cx),
@@ -306,7 +314,7 @@ impl Workspace {
     ///
     /// # Returns
     /// The menu action.
-    fn menu_action(
+    pub(super) fn menu_action(
         &self,
         label: &str,
         icon: Icon,
@@ -798,6 +806,7 @@ impl Workspace {
         if let Some(confirm) = self.history.confirm {
             overlays.push(self.render_confirm(confirm, cx));
         }
+        overlays.extend(self.render_alias_overlays(cx));
         overlays
     }
 
@@ -1176,7 +1185,7 @@ impl Workspace {
 ///
 /// # Returns
 /// The title row.
-fn section(label: &str, cx: &App) -> AnyElement {
+pub(super) fn section(label: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .px(px(spacing::S12 + spacing::S6))

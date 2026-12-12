@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{App, Global};
-use rustle_alias::{Alias, load};
+use rustle_alias::{Alias, FsError, load};
 use rustle_editor::complete::{CommandEntry, Commands, Kind};
 use rustle_pty::home_dir;
 use rustle_shell::ShellMetadata;
@@ -11,6 +11,7 @@ use rustle_store::FileAliasFs;
 #[derive(Debug, Clone, Default)]
 pub struct AliasBook {
     aliases: Arc<[Alias]>,
+    error: Option<FsError>,
 }
 
 impl Global for AliasBook {}
@@ -29,21 +30,46 @@ impl AliasBook {
             .unwrap_or_default()
     }
 
-    /// Replaces the snapshot when it differs, which makes every pane rebuild its index.
+    /// Returns why the alias file could not be read the last time.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    ///
+    /// # Returns
+    /// The error, or `None` when the last read worked.
+    pub fn error(cx: &App) -> Option<FsError> {
+        cx.try_global::<Self>().and_then(|book| book.error.clone())
+    }
+
+    /// Replaces the snapshot with what a read or a write found, which makes every pane rebuild its index.
     ///
     /// # Arguments
     /// * `cx` - Application context.
     /// * `aliases` - The aliases now in the file.
     pub fn set(cx: &mut App, aliases: Vec<Alias>) {
+        Self::store(cx, Some(aliases), None);
+    }
+
+    /// Stores a snapshot when it differs from the current one.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `aliases` - The new aliases, or `None` to keep the current ones.
+    /// * `error` - The read error, if any.
+    fn store(cx: &mut App, aliases: Option<Vec<Alias>>, error: Option<FsError>) {
+        let current = cx.try_global::<Self>().cloned().unwrap_or_default();
+        let aliases: Arc<[Alias]> = match aliases {
+            Some(aliases) => aliases.into(),
+            None => current.aliases,
+        };
+        let book = Self { aliases, error };
         if cx
             .try_global::<Self>()
-            .is_some_and(|book| *book.aliases == aliases[..])
+            .is_some_and(|current| *current.aliases == *book.aliases && current.error == book.error)
         {
             return;
         }
-        cx.set_global(Self {
-            aliases: aliases.into(),
-        });
+        cx.set_global(book);
     }
 
     /// Rereads the alias file off the main thread; an unreadable file keeps the last snapshot.
@@ -57,10 +83,10 @@ impl AliasBook {
                 .background_executor()
                 .spawn(async move { load(&FileAliasFs, &home) })
                 .await;
-            if let Ok(file) = loaded {
-                let aliases = file.aliases().into_iter().cloned().collect();
-                cx.update(|cx| Self::set(cx, aliases));
-            }
+            cx.update(|cx| match loaded {
+                Ok(file) => Self::set(cx, file.aliases().into_iter().cloned().collect()),
+                Err(error) => Self::store(cx, None, Some(error)),
+            });
         })
         .detach();
     }

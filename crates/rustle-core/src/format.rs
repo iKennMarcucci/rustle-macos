@@ -148,6 +148,81 @@ pub fn delete_all_body(language: Language, sessions: usize, bytes: u64) -> Strin
     }
 }
 
+/// Explains a character an alias name cannot hold.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `character` - The character.
+///
+/// # Returns
+/// The message, with the allowed characters.
+pub fn alias_bad_character(language: Language, character: char) -> String {
+    if character.is_whitespace() {
+        return match language {
+            Language::En => {
+                "A name can't have spaces; use letters, digits and _ - . + : @ , %".to_string()
+            }
+            Language::Es => {
+                "Un nombre no puede tener espacios; usa letras, números y _ - . + : @ , %"
+                    .to_string()
+            }
+        };
+    }
+    match language {
+        Language::En => {
+            format!("“{character}” can't be in a name; use letters, digits and _ - . + : @ , %")
+        }
+        Language::Es => {
+            format!("“{character}” no puede ir en un nombre; usa letras, números y _ - . + : @ , %")
+        }
+    }
+}
+
+/// Explains a character an alias name cannot start with.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `character` - The first character.
+///
+/// # Returns
+/// The message.
+pub fn alias_bad_start(language: Language, character: char) -> String {
+    match language {
+        Language::En => format!("A name can't start with “{character}”"),
+        Language::Es => format!("Un nombre no puede empezar por “{character}”"),
+    }
+}
+
+/// Warns that an alias hides a command of the same name.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The command.
+///
+/// # Returns
+/// The hint.
+pub fn alias_hides_command(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Hides the command “{name}” in your shell"),
+        Language::Es => format!("Oculta el comando “{name}” de tu shell"),
+    }
+}
+
+/// Warns that an alias replaces one the shell already defines.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The shell's alias.
+///
+/// # Returns
+/// The hint.
+pub fn alias_replaces_shell_alias(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Replaces your shell's alias “{name}”"),
+        Language::Es => format!("Reemplaza el alias “{name}” de tu shell"),
+    }
+}
+
 /// Reports a path the purge removed.
 ///
 /// # Arguments
@@ -253,5 +328,18 @@ mod tests {
             "No se pudo borrar /b: denied"
         );
         assert_eq!(freed(Language::Es, 1536), "Se liberaron 1,5 KB");
+    }
+
+    #[test]
+    fn alias_messages_name_the_character_or_the_spaces() {
+        assert!(alias_bad_character(Language::En, '/').starts_with("“/”"));
+        assert!(alias_bad_character(Language::En, ' ').contains("spaces"));
+        assert!(alias_bad_character(Language::Es, '\t').contains("espacios"));
+        assert_eq!(
+            alias_bad_start(Language::En, '-'),
+            "A name can't start with “-”"
+        );
+        assert!(alias_hides_command(Language::Es, "ls").contains("“ls”"));
+        assert!(alias_replaces_shell_alias(Language::En, "ll").contains("“ll”"));
     }
 }
