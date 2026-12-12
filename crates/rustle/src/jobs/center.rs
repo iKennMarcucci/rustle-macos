@@ -1,14 +1,18 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{App, Global, Task};
-use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, list_order};
+use rustle_jobs::{Job, JobStore, JobStoreError, JobUid, RunSummary, list_order};
 use rustle_session::Library;
 use rustle_store::SqliteStore;
 
 use crate::recorder::{Recorder, random_bytes};
 
 const UNAVAILABLE: &str = "the job store is not available";
+
+type Latest = HashMap<JobUid, RunSummary>;
+type Stored = (Vec<Job>, Latest);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Load {
@@ -21,6 +25,7 @@ pub enum Load {
 #[derive(Debug, Clone, Default)]
 pub struct JobCenter {
     jobs: Arc<[Job]>,
+    latest: Arc<Latest>,
     load: Load,
 }
 
@@ -90,6 +95,19 @@ impl JobCenter {
         Self::jobs(cx).iter().find(|job| job.uid == *uid).cloned()
     }
 
+    /// Returns a job's newest stored run.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `uid` - The job.
+    ///
+    /// # Returns
+    /// The run, or `None` when the job never ran.
+    pub fn latest(cx: &App, uid: &JobUid) -> Option<RunSummary> {
+        cx.try_global::<Self>()
+            .and_then(|center| center.latest.get(uid).cloned())
+    }
+
     /// Returns how the last load went.
     ///
     /// # Arguments
@@ -107,10 +125,12 @@ impl JobCenter {
     ///
     /// # Arguments
     /// * `cx` - Application context.
-    /// * `jobs` - The stored jobs.
-    fn set(cx: &mut App, jobs: Vec<Job>) {
+    /// * `stored` - The stored jobs and each job's newest run.
+    fn set(cx: &mut App, stored: Stored) {
+        let (jobs, latest) = stored;
         cx.set_global(Self {
             jobs: sorted(jobs).into(),
+            latest: Arc::new(latest),
             load: Load::Ready,
         });
     }
@@ -122,8 +142,13 @@ impl JobCenter {
     /// * `message` - The detail line.
     pub fn fail(cx: &mut App, message: String) {
         let jobs = Self::jobs(cx);
+        let latest = cx
+            .try_global::<Self>()
+            .map(|center| Arc::clone(&center.latest))
+            .unwrap_or_default();
         cx.set_global(Self {
             jobs,
+            latest,
             load: Load::Failed(message),
         });
     }
@@ -135,16 +160,23 @@ impl JobCenter {
     /// * `work` - The change, run before the jobs are read back.
     ///
     /// # Returns
-    /// The reply, or `None` without a store.
+    /// The reply with the jobs and each job's newest run, or `None` without a store.
     fn query(
         cx: &App,
         work: impl FnOnce(&mut SqliteStore) -> Result<(), JobStoreError> + Send + 'static,
-    ) -> Option<oneshot::Receiver<Result<Vec<Job>, JobStoreError>>> {
+    ) -> Option<oneshot::Receiver<Result<Stored, JobStoreError>>> {
         let recorder = cx.try_global::<Recorder>()?;
         Some(recorder.query(move |library: &mut Library<SqliteStore>| {
             let store = library.store_mut();
             work(store)?;
-            store.jobs()
+            let jobs = store.jobs()?;
+            let mut latest = Latest::new();
+            for job in &jobs {
+                if let Some(run) = store.runs(&job.uid)?.into_iter().next() {
+                    latest.insert(job.uid, run);
+                }
+            }
+            Ok((jobs, latest))
         }))
     }
 
@@ -166,8 +198,8 @@ impl JobCenter {
                 return Err(UNAVAILABLE.to_string());
             };
             match reply.await {
-                Ok(Ok(jobs)) => {
-                    cx.update(|cx| Self::set(cx, jobs));
+                Ok(Ok(stored)) => {
+                    cx.update(|cx| Self::set(cx, stored));
                     Ok(())
                 }
                 Ok(Err(error)) => Err(failure_text(&error)),
@@ -200,6 +232,23 @@ impl JobCenter {
     /// A task that ends with the failure text, if any.
     pub fn save(cx: &mut App, job: Job) -> Task<Result<(), String>> {
         Self::change(cx, move |store| store.save(&job))
+    }
+
+    /// Remembers the values typed for a job's non-secret variables.
+    ///
+    /// # Arguments
+    /// * `cx` - Application context.
+    /// * `uid` - The job.
+    /// * `values` - Name and value pairs of the non-secret variables.
+    ///
+    /// # Returns
+    /// A task that ends with the failure text, if any.
+    pub fn remember(
+        cx: &mut App,
+        uid: JobUid,
+        values: Vec<(String, String)>,
+    ) -> Task<Result<(), String>> {
+        Self::change(cx, move |store| store.remember_values(&uid, &values))
     }
 
     /// Deletes a job and its runs.

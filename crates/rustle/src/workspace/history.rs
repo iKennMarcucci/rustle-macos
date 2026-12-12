@@ -20,6 +20,7 @@ use rustle_ui::list::{ListRow, StatusDot};
 use rustle_ui::overlay::{MenuAction, MenuEntry, Modal, PopoverMenu, ToastKind};
 use rustle_ui::state::{ToHsla, UiExt};
 
+use super::runs::{AfterStop, run_subtitle};
 use super::{Session, Workspace, recording_uid};
 use crate::actions::{NewIncognitoSession, NewSession};
 use crate::purge;
@@ -671,7 +672,7 @@ impl Workspace {
     ///
     /// # Arguments
     /// * `cx` - The view's context.
-    fn reset_all(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reset_all(&mut self, cx: &mut Context<Self>) {
         self.sessions.clear();
         self.active = None;
         self.history = History::new(self.history.modal_focus.clone());
@@ -741,7 +742,7 @@ impl Workspace {
                 }
             }
             Confirm::Incognito(id) => self.set_incognito(id, true, cx),
-            Confirm::Reset => self.reset_all(cx),
+            Confirm::Reset => self.stop_all(AfterStop::Reset, window, cx),
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -808,6 +809,8 @@ impl Workspace {
         }
         overlays.extend(self.render_alias_overlays(cx));
         overlays.extend(self.render_job_overlays(cx));
+        overlays.extend(self.render_play_dialog(cx));
+        overlays.extend(self.render_run_confirm(cx));
         overlays
     }
 
@@ -944,6 +947,9 @@ impl Workspace {
     /// # Returns
     /// The row, or the rename field while it is renamed.
     fn render_open_row(&self, session: &Session, cx: &Context<Self>) -> AnyElement {
+        if session.run.is_some() {
+            return self.render_run_row(session, cx);
+        }
         let id = session.id;
         let row = RowRef::Open(id);
         if let Some(rename) = self.renaming(row) {
@@ -984,6 +990,53 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)));
         self.with_context_menu(("session-row", id.0).into(), row, item, cx)
+    }
+
+    /// Renders the row of a session that shows a job run: no rename, pin or menu.
+    ///
+    /// # Arguments
+    /// * `session` - The run session.
+    /// * `cx` - The view's context.
+    ///
+    /// # Returns
+    /// The row with the run's state and dot.
+    fn render_run_row(&self, session: &Session, cx: &Context<Self>) -> AnyElement {
+        let id = session.id;
+        let run = self.session_run(session);
+        let item = ListRow::new(("session", id.0), session.display_title(cx))
+            .icon(Icon::Jobs)
+            .when_some(run, |item, run| item.subtitle(run_subtitle(run, cx)))
+            .selected(self.active == Some(id))
+            .trailing(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing::S4))
+                    .children(run.map(|run| {
+                        div()
+                            .mr(px(spacing::S2))
+                            .child(StatusDot::new(run.status()))
+                    }))
+                    .child(
+                        IconButton::new(
+                            ("close-session", id.0),
+                            Icon::Close,
+                            cx.tr(Text::CloseSession),
+                        )
+                        .size(ButtonSize::Small)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_session(id, window, cx);
+                            },
+                        )),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(id, window, cx)));
+        div()
+            .id(("run-session-row", id.0))
+            .child(item)
+            .into_any_element()
     }
 
     /// Renders a closed session's row.

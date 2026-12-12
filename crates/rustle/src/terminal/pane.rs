@@ -38,8 +38,9 @@ use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
 use rustle_ui::state::{ToHsla, UiExt, UiState};
 
-use crate::NO_ACTIVATE_VARIABLE;
 use crate::aliases::{AliasBook, described, with_managed};
+use crate::jobs::runner::RunHandle;
+use crate::{DISPLAY_VARIABLE, NO_ACTIVATE_VARIABLE};
 
 use super::blocks::{self, BlockLink, BlockView, Composition, Interaction, Labels, git_branch};
 use super::command::{CommandLine, SearchView, clean};
@@ -128,6 +129,11 @@ struct MouseState {
     wheel_lines: f32,
 }
 
+enum Channel {
+    Pty(PtyHandle),
+    Run(RunHandle),
+}
+
 #[derive(Default)]
 struct ResizeState {
     applied: Option<GridSize>,
@@ -139,7 +145,8 @@ struct ResizeState {
 
 pub struct TerminalPane {
     terminal: SharedTerminal,
-    pty: Option<PtyHandle>,
+    channel: Option<Channel>,
+    run: bool,
     focus: FocusHandle,
     shell: String,
     title: Option<String>,
@@ -303,6 +310,34 @@ fn pty_size(size: GridSize) -> PtySize {
     }
 }
 
+impl Channel {
+    /// Sends bytes to the program behind the pane.
+    ///
+    /// # Arguments
+    /// * `bytes` - The bytes.
+    fn write(&self, bytes: Vec<u8>) {
+        match self {
+            Channel::Pty(pty) => {
+                pty.write(bytes);
+            }
+            Channel::Run(run) => run.write(bytes),
+        }
+    }
+
+    /// Resizes the program's terminal.
+    ///
+    /// # Arguments
+    /// * `size` - The new grid size.
+    fn resize(&self, size: GridSize) {
+        match self {
+            Channel::Pty(pty) => {
+                pty.resize(pty_size(size)).ok();
+            }
+            Channel::Run(run) => run.resize(size),
+        }
+    }
+}
+
 impl TerminalPane {
     /// Creates a pane; the shell starts once the first layout gives it a size.
     ///
@@ -314,12 +349,55 @@ impl TerminalPane {
     /// # Returns
     /// The pane.
     pub fn new(cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
         let terminal = SharedTerminal::new(Terminal::new(
             INITIAL_GRID,
             palette(cx.theme()),
             HISTORY_LINES,
         ));
+        Self::build(terminal, cwd, window, cx)
+    }
+
+    /// Creates a pane that shows a job run and sends the keys to its running step.
+    ///
+    /// # Arguments
+    /// * `run` - The run.
+    /// * `name` - The job's name, the pane's title while the step sets none.
+    /// * `window` - The window hosting the pane.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The pane; it spawns nothing.
+    pub fn for_run(
+        run: RunHandle,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pane = Self::build(run.terminal(), None, window, cx);
+        pane.channel = Some(Channel::Run(run));
+        pane.run = true;
+        pane.status = PaneStatus::Running;
+        pane.shell = name.to_string();
+        pane
+    }
+
+    /// Creates a pane over a terminal.
+    ///
+    /// # Arguments
+    /// * `terminal` - The terminal it shows.
+    /// * `cwd` - The folder a shell would start in.
+    /// * `window` - The window hosting the pane.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// The pane, not started.
+    fn build(
+        terminal: SharedTerminal,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
         let subscriptions = vec![
             cx.observe_global::<UiState>(|this: &mut Self, cx| {
                 let palette = palette(cx.theme());
@@ -349,7 +427,8 @@ impl TerminalPane {
             .unwrap_or_else(|| "sh".to_string());
         let mut pane = Self {
             terminal,
-            pty: None,
+            channel: None,
+            run: false,
             focus,
             shell,
             title: None,
@@ -549,6 +628,22 @@ impl TerminalPane {
             self.finished.push((recordable(block), branch));
         }
         self.finished.len() > before
+    }
+
+    /// Returns the grid size the program was last given.
+    ///
+    /// # Returns
+    /// The size, or `None` before the first layout.
+    pub fn grid_size(&self) -> Option<GridSize> {
+        self.resize.applied
+    }
+
+    /// Redraws after a job run wrote output or changed its terminal.
+    ///
+    /// # Arguments
+    /// * `cx` - The pane's context.
+    pub fn run_output(&mut self, cx: &mut Context<Self>) {
+        self.sync_terminal(cx);
     }
 
     /// Returns where the pane was last laid out.
@@ -752,7 +847,7 @@ impl TerminalPane {
     pub(super) fn set_layout(&mut self, layout: PaneLayout, cx: &mut Context<Self>) {
         self.layout = Some(layout);
         let size = layout.grid_size();
-        if self.status == PaneStatus::Starting && self.pty.is_none() {
+        if self.status == PaneStatus::Starting && self.channel.is_none() {
             self.terminal.lock().resize(size);
             self.resize.applied = Some(size);
             self.resize.applied_at = Some(Instant::now());
@@ -817,8 +912,8 @@ impl TerminalPane {
             return;
         };
         self.terminal.lock().resize(size);
-        if let Some(pty) = &self.pty {
-            pty.resize(pty_size(size)).ok();
+        if let Some(channel) = &self.channel {
+            channel.resize(size);
         }
         self.resize.applied = Some(size);
         self.resize.applied_at = Some(Instant::now());
@@ -872,7 +967,7 @@ impl TerminalPane {
         };
         match PtyHandle::spawn(spec, callbacks) {
             Ok(pty) => {
-                self.pty = Some(pty);
+                self.channel = Some(Channel::Pty(pty));
                 self.status = PaneStatus::Running;
                 self.command.shell_started();
                 self.arm_grace(CommandLine::startup_grace(), cx);
@@ -925,6 +1020,7 @@ impl TerminalPane {
         spec.env.extend(launch.env);
         spec.env_remove.extend(launch.env_remove);
         spec.env_remove.push(NO_ACTIVATE_VARIABLE.to_string());
+        spec.env_remove.push(DISPLAY_VARIABLE.to_string());
         spec.env_remove
             .retain(|key| !spec.env.iter().any(|(name, _)| name == key));
         if launch.kind.integrated() {
@@ -1187,8 +1283,8 @@ impl TerminalPane {
             self.view.scroll_to_bottom();
             cx.notify();
         }
-        if let Some(pty) = &self.pty {
-            pty.write(bytes);
+        if let Some(channel) = &self.channel {
+            channel.write(bytes);
         }
     }
 
@@ -1198,9 +1294,9 @@ impl TerminalPane {
     /// * `bytes` - The report bytes.
     fn send_report(&self, bytes: Vec<u8>) {
         if self.status == PaneStatus::Running
-            && let Some(pty) = &self.pty
+            && let Some(channel) = &self.channel
         {
-            pty.write(bytes);
+            channel.write(bytes);
         }
     }
 
@@ -1839,12 +1935,15 @@ impl TerminalPane {
     /// # Arguments
     /// * `cx` - The pane's context.
     fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.run {
+            return;
+        }
         let size = self.resize.applied.unwrap_or(INITIAL_GRID);
         self.start_cwd = self.cwd();
         self.terminal =
             SharedTerminal::new(Terminal::new(size, palette(cx.theme()), HISTORY_LINES));
         self.recorded_through = 0;
-        self.pty = None;
+        self.channel = None;
         self.io = None;
         self.title = None;
         self.hovered_link = None;
@@ -2454,6 +2553,9 @@ impl TerminalPane {
     /// # Returns
     /// The banner, or `None` while the shell runs.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.run {
+            return None;
+        }
         let message = match self.status {
             PaneStatus::Exited(code) => format!(
                 "{} · {} {code}",

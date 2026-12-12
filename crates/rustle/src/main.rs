@@ -3,7 +3,6 @@ mod aliases;
 mod chrome;
 mod fonts;
 mod gallery;
-#[expect(dead_code)]
 mod jobs;
 mod purge;
 mod recorder;
@@ -11,7 +10,8 @@ mod terminal;
 mod workspace;
 
 use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, AppContext, Bounds, DisplayId, TitlebarOptions, WindowBounds, WindowOptions, prelude::*,
+    px, size,
 };
 use gpui_platform::application;
 use rustle_core::i18n::LanguagePreference;
@@ -26,6 +26,7 @@ use crate::terminal::state_root;
 use crate::workspace::Workspace;
 
 pub const NO_ACTIVATE_VARIABLE: &str = "RUSTLE_NO_ACTIVATE";
+pub const DISPLAY_VARIABLE: &str = "RUSTLE_DISPLAY";
 
 /// Builds the options of the main window.
 ///
@@ -36,10 +37,12 @@ pub const NO_ACTIVATE_VARIABLE: &str = "RUSTLE_NO_ACTIVATE";
 /// # Returns
 /// Window options with a transparent titlebar and an unthrottled inactive frame rate.
 fn main_window_options(cx: &App, focus: bool) -> WindowOptions {
+    let display = chosen_display(cx);
     WindowOptions {
         focus,
+        display_id: display,
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+            display,
             size(px(1100.0), px(720.0)),
             cx,
         ))),
@@ -68,6 +71,18 @@ fn ui_config() -> UiConfig {
         preferences: Box::new(MacSystemPreferences),
         player,
     }
+}
+
+/// Finds the display live tests ask for with `RUSTLE_DISPLAY=<index>`, counted from 0 in the system's order.
+///
+/// # Arguments
+/// * `cx` - Application context.
+///
+/// # Returns
+/// The display, or `None` for the primary one.
+fn chosen_display(cx: &App) -> Option<DisplayId> {
+    let index: usize = std::env::var(DISPLAY_VARIABLE).ok()?.trim().parse().ok()?;
+    cx.displays().get(index).map(|display| display.id())
 }
 
 /// Tells whether Rustle must start behind the other apps, as live tests ask with `RUSTLE_NO_ACTIVATE=1`.

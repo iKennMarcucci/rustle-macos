@@ -17,6 +17,7 @@ use crate::state::{ToHsla, UiExt};
 const CONTEXT: &str = "RustleInput";
 const CARET_WIDTH: f32 = 1.5;
 const INVALID_RING_ALPHA: f32 = 0.45;
+const BULLET: &str = "•";
 
 actions!(
     rustle_input,
@@ -95,6 +96,7 @@ pub struct TextInput {
     selecting: bool,
     invalid: bool,
     mono: bool,
+    masked: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -125,6 +127,46 @@ impl TextInput {
             selecting: false,
             invalid: false,
             mono: false,
+            masked: false,
+        }
+    }
+
+    /// Shows a bullet for every character and keeps the text off the clipboard, for secrets.
+    ///
+    /// # Returns
+    /// The input.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// Maps a byte offset in the text to the same place in the drawn text.
+    ///
+    /// # Arguments
+    /// * `offset` - Byte offset in the text.
+    ///
+    /// # Returns
+    /// The byte offset in what is drawn.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.masked {
+            bullet_offset(self.edit.text(), offset)
+        } else {
+            offset
+        }
+    }
+
+    /// Maps a byte offset in the drawn text back to the text.
+    ///
+    /// # Arguments
+    /// * `shown` - Byte offset in what is drawn.
+    ///
+    /// # Returns
+    /// The byte offset in the text.
+    fn text_offset(&self, shown: usize) -> usize {
+        if self.masked {
+            text_offset_of_bullet(self.edit.text(), shown)
+        } else {
+            shown
         }
     }
 
@@ -368,6 +410,9 @@ impl TextInput {
 
     /// Handles Command-C.
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.edit.selected_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
@@ -376,6 +421,9 @@ impl TextInput {
 
     /// Handles Command-X.
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.edit.selected_text().to_string();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected));
@@ -477,7 +525,7 @@ impl TextInput {
         if self.edit.text().is_empty() {
             return 0;
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        self.text_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 }
 
@@ -580,13 +628,14 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
         let range = self.edit.range_from_utf16(&range_utf16);
+        let (start, end) = (self.shown_offset(range.start), self.shown_offset(range.end));
         Some(Bounds::from_corners(
             point(
-                bounds.left() + layout.x_for_index(range.start) - self.scroll_x,
+                bounds.left() + layout.x_for_index(start) - self.scroll_x,
                 bounds.top(),
             ),
             point(
-                bounds.left() + layout.x_for_index(range.end) - self.scroll_x,
+                bounds.left() + layout.x_for_index(end) - self.scroll_x,
                 bounds.bottom(),
             ),
         ))
@@ -600,9 +649,37 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
-        let index = layout.closest_index_for_x(local.x + self.scroll_x);
+        let index = self.text_offset(layout.closest_index_for_x(local.x + self.scroll_x));
         Some(self.edit.to_utf16(index))
     }
+}
+
+/// Maps a byte offset in a text to the same place in a row of bullets, one per character.
+///
+/// # Arguments
+/// * `text` - The text.
+/// * `offset` - Byte offset in the text.
+///
+/// # Returns
+/// The byte offset in the bullets.
+fn bullet_offset(text: &str, offset: usize) -> usize {
+    text.get(..offset.min(text.len()))
+        .map_or(0, |head| head.chars().count())
+        * BULLET.len()
+}
+
+/// Maps a byte offset in a row of bullets back to the text they hide.
+///
+/// # Arguments
+/// * `text` - The text.
+/// * `shown` - Byte offset in the bullets.
+///
+/// # Returns
+/// The byte offset in the text.
+fn text_offset_of_bullet(text: &str, shown: usize) -> usize {
+    text.char_indices()
+        .nth(shown / BULLET.len())
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// Counts the bytes of the first UTF-16 units of a string.
@@ -753,6 +830,11 @@ impl Element for TextElement {
         let empty = edit.text().is_empty();
         let (content, color) = if empty {
             (input.placeholder.clone(), theme.text.tertiary.hsla())
+        } else if input.masked {
+            (
+                SharedString::from(BULLET.repeat(edit.text().chars().count())),
+                style.color,
+            )
         } else {
             (SharedString::from(edit.text().to_string()), style.color)
         };
@@ -764,7 +846,11 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = match edit.marked().filter(|_| !empty) {
+        let runs = match edit
+            .marked()
+            .filter(|_| !empty)
+            .map(|marked| input.shown_offset(marked.start)..input.shown_offset(marked.end))
+        {
             Some(marked) => [
                 TextRun {
                     len: marked.start,
@@ -793,7 +879,11 @@ impl Element for TextElement {
         let line = window
             .text_system()
             .shape_line(content, font_size, &runs, None);
-        let caret_offset = if empty { 0 } else { edit.cursor() };
+        let caret_offset = if empty {
+            0
+        } else {
+            input.shown_offset(edit.cursor())
+        };
         let caret_x = line.x_for_index(caret_offset);
         let width = bounds.size.width - px(CARET_WIDTH);
         let mut scroll_x = input.scroll_x;
@@ -805,6 +895,8 @@ impl Element for TextElement {
         let max_scroll = (line.width - width).max(px(0.0));
         scroll_x = scroll_x.min(max_scroll).max(px(0.0));
         let selection_range = edit.selection();
+        let selection_range =
+            input.shown_offset(selection_range.start)..input.shown_offset(selection_range.end);
         let (selection, caret) = if selection_range.is_empty() || empty {
             (
                 None,
@@ -882,5 +974,24 @@ impl Element for TextElement {
             input.last_bounds = Some(bounds);
             input.scroll_x = scroll_x;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_offsets_map_characters_to_bullets_and_back() {
+        let text = "añb🙂";
+        assert_eq!(bullet_offset(text, 0), 0);
+        assert_eq!(bullet_offset(text, 1), BULLET.len());
+        assert_eq!(bullet_offset(text, 3), 2 * BULLET.len());
+        assert_eq!(bullet_offset(text, text.len()), 4 * BULLET.len());
+        assert_eq!(bullet_offset(text, 2), 0);
+        assert_eq!(text_offset_of_bullet(text, 0), 0);
+        assert_eq!(text_offset_of_bullet(text, 2 * BULLET.len()), 3);
+        assert_eq!(text_offset_of_bullet(text, 3 * BULLET.len()), 4);
+        assert_eq!(text_offset_of_bullet(text, 9 * BULLET.len()), text.len());
     }
 }

@@ -296,6 +296,30 @@ pub enum Text {
     JobSchedule,
     WithFailures,
     Paused,
+    RunAgain,
+    PauseRun,
+    ResumeRun,
+    StopRun,
+    OpenRun,
+    RunStarting,
+    RunStopping,
+    Succeeded,
+    RunStopped,
+    CouldNotStart,
+    Interrupted,
+    Skipped,
+    LastRun,
+    PlayBody,
+    SecretNotSaved,
+    ShortSecret,
+    StopJobTitle,
+    StopAndClose,
+    KeepRunning,
+    QuitRunningTitle,
+    StopAndQuit,
+    DeleteRunningJobBody,
+    EnvNotCaptured,
+    RunStartFailed,
 }
 
 /// Returns the user-facing string for a key in a language.
@@ -556,6 +580,34 @@ fn english(key: Text) -> &'static str {
         Text::JobSchedule => "Schedule",
         Text::WithFailures => "Finished with failures",
         Text::Paused => "Paused",
+        Text::RunAgain => "Run again",
+        Text::PauseRun => "Pause",
+        Text::ResumeRun => "Resume",
+        Text::StopRun => "Stop",
+        Text::OpenRun => "Open",
+        Text::RunStarting => "Starting…",
+        Text::RunStopping => "Stopping…",
+        Text::Succeeded => "Succeeded",
+        Text::RunStopped => "Stopped",
+        Text::CouldNotStart => "Couldn't start",
+        Text::Interrupted => "Interrupted",
+        Text::Skipped => "Skipped",
+        Text::LastRun => "Last run",
+        Text::PlayBody => "Fill in the values for this run.",
+        Text::SecretNotSaved => "Secret · not saved",
+        Text::ShortSecret => "Shorter than 4 characters, so the log won't hide it",
+        Text::StopJobTitle => "Stop the job?",
+        Text::StopAndClose => "Stop and close",
+        Text::KeepRunning => "Keep running",
+        Text::QuitRunningTitle => "Stop running jobs?",
+        Text::StopAndQuit => "Stop and quit",
+        Text::DeleteRunningJobBody => {
+            "This job is running. Rustle stops it, then deletes the job and its run history."
+        }
+        Text::EnvNotCaptured => {
+            "Rustle couldn't read your shell's environment, so this run uses Rustle's own."
+        }
+        Text::RunStartFailed => "Could not start the job",
     }
 }
 
@@ -804,6 +856,34 @@ fn spanish(key: Text) -> &'static str {
         Text::JobSchedule => "Programación",
         Text::WithFailures => "Terminó con fallos",
         Text::Paused => "En pausa",
+        Text::RunAgain => "Ejecutar de nuevo",
+        Text::PauseRun => "Pausar",
+        Text::ResumeRun => "Reanudar",
+        Text::StopRun => "Detener",
+        Text::OpenRun => "Abrir",
+        Text::RunStarting => "Iniciando…",
+        Text::RunStopping => "Deteniendo…",
+        Text::Succeeded => "Completada",
+        Text::RunStopped => "Detenida",
+        Text::CouldNotStart => "No pudo empezar",
+        Text::Interrupted => "Interrumpida",
+        Text::Skipped => "Omitida",
+        Text::LastRun => "Última ejecución",
+        Text::PlayBody => "Completa los valores de esta ejecución.",
+        Text::SecretNotSaved => "Secreto · no se guarda",
+        Text::ShortSecret => "Con menos de 4 caracteres no se oculta en el registro",
+        Text::StopJobTitle => "¿Detener la tarea?",
+        Text::StopAndClose => "Detener y cerrar",
+        Text::KeepRunning => "Seguir en segundo plano",
+        Text::QuitRunningTitle => "¿Detener las tareas en marcha?",
+        Text::StopAndQuit => "Detener y salir",
+        Text::DeleteRunningJobBody => {
+            "Esta tarea está en marcha. Rustle la detiene y después borra la tarea y su historial de ejecuciones."
+        }
+        Text::EnvNotCaptured => {
+            "Rustle no pudo leer el entorno de tu shell; esta ejecución usa el de Rustle."
+        }
+        Text::RunStartFailed => "No se pudo iniciar la tarea",
     }
 }
 

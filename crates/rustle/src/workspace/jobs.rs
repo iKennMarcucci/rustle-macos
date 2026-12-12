@@ -9,14 +9,16 @@ use rustle_core::metrics::{font_size, font_weight, size, spacing, terminal_font}
 use rustle_jobs::{Job, JobUid, Mode, Policy, describe};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use rustle_ui::icon::{Icon, IconView};
-use rustle_ui::list::ListRow;
+use rustle_ui::list::{ListRow, StatusDot};
 use rustle_ui::overlay::{MenuEntry, Modal, PopoverMenu, ToastKind};
 use rustle_ui::state::{ToHsla, UiExt};
 
 use super::Workspace;
 use super::history::{folded_contains, section};
 use super::job_form::{JobForm, Seed};
+use super::runs::job_line;
 use crate::jobs::center::{JobCenter, Load};
+use crate::recorder::now_ms;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum JobConfirm {
@@ -85,17 +87,6 @@ pub(super) fn job_matches<'a>(jobs: &'a [Job], query: &str) -> Vec<&'a Job> {
                     .any(|step| folded_contains(&step.command, query))
         })
         .collect()
-}
-
-/// Describes a job's last result for its row.
-///
-/// # Arguments
-/// * `language` - The display language.
-///
-/// # Returns
-/// The second line of the row.
-pub(super) fn row_subtitle(language: Language) -> String {
-    text(language, Text::NeverRun).to_string()
 }
 
 /// Sums up a job in one line: steps, where it runs and its schedule.
@@ -203,14 +194,6 @@ fn failure_banner(
 }
 
 impl Workspace {
-    /// Announces that running jobs arrives in a later milestone.
-    ///
-    /// # Arguments
-    /// * `cx` - The view's context.
-    fn play_job(&mut self, cx: &mut Context<Self>) {
-        self.coming_soon(cx);
-    }
-
     /// Shows a job's detail page in place of the list.
     ///
     /// # Arguments
@@ -294,7 +277,7 @@ impl Workspace {
         };
         match confirm {
             JobConfirm::Delete(uid) => {
-                self.apply_job_change(JobChange::Delete(uid), window, cx);
+                self.delete_job(uid, window, cx);
                 self.refocus_after_job_dialog(window, cx);
             }
             JobConfirm::Discard => self.close_job_form(window, cx),
@@ -416,7 +399,7 @@ impl Workspace {
                 cx.tr(Text::RunJob),
                 Icon::Play,
                 cx,
-                |this, _, cx| this.play_job(cx),
+                move |this, window, cx| this.play_job(uid, window, cx),
             )),
             MenuEntry::Action(self.menu_action(
                 cx.tr(Text::Edit),
@@ -483,6 +466,11 @@ impl Workspace {
     /// The dialog.
     fn render_job_confirm(&self, confirm: &JobConfirm, cx: &mut Context<Self>) -> AnyElement {
         let (title, body, accept) = match confirm {
+            JobConfirm::Delete(uid) if self.job_busy(uid) => (
+                Text::DeleteJobTitle,
+                Text::DeleteRunningJobBody,
+                Text::Delete,
+            ),
             JobConfirm::Delete(_) => (Text::DeleteJobTitle, Text::DeleteJobBody, Text::Delete),
             JobConfirm::Discard => (Text::DiscardTitle, Text::DiscardBody, Text::Discard),
         };
@@ -586,13 +574,15 @@ impl Workspace {
                 .child(self.render_empty_state(cx))
                 .into_any_element();
         }
+        let running = self.render_running_rows(&query, cx);
         let rows: Vec<AnyElement> = job_matches(&jobs, &query)
             .into_iter()
             .enumerate()
             .map(|(index, job)| self.render_job_row(index, job, cx))
             .collect();
         let theme = cx.theme().clone();
-        let nothing = rows.is_empty();
+        let nothing = rows.is_empty() && running.is_empty();
+        let sections = !running.is_empty();
         div()
             .flex_1()
             .min_h_0()
@@ -608,6 +598,13 @@ impl Workspace {
                     .flex_col()
                     .gap(px(spacing::S2))
                     .overflow_y_scroll()
+                    .when(sections, |el| {
+                        el.child(section(cx.tr(Text::Running), cx))
+                            .children(running)
+                            .when(!rows.is_empty(), |el| {
+                                el.child(section(cx.tr(Text::TabJobs), cx))
+                            })
+                    })
                     .children(rows)
                     .when(nothing, |el| {
                         el.child(
@@ -634,22 +631,33 @@ impl Workspace {
     /// The row, opening the detail page on click and the menu on a right click.
     fn render_job_row(&self, index: usize, job: &Job, cx: &Context<Self>) -> AnyElement {
         let uid = job.uid;
+        let run = self.job_run(&uid);
+        let stored = JobCenter::latest(cx, &uid);
+        let (line, status) = job_line(cx.language(), run, stored.as_ref(), now_ms());
+        let live = run.filter(|run| run.is_live());
+        let controls = match live {
+            Some(run) => self.render_run_controls(run, "job-row-controls", cx),
+            None => IconButton::new(("job-play", index), Icon::Play, cx.tr(Text::RunJob))
+                .size(ButtonSize::Small)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.play_job(uid, window, cx);
+                }))
+                .into_any_element(),
+        };
         let item = ListRow::new(("job", index), job.name.clone())
-            .subtitle(row_subtitle(cx.language()))
+            .subtitle(line)
             .on_click(cx.listener(move |this, _, _, cx| this.open_job_detail(uid, cx)))
             .trailing(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(spacing::S2))
-                    .child(
-                        IconButton::new(("job-play", index), Icon::Play, cx.tr(Text::RunJob))
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.play_job(cx);
-                            })),
+                    .children(
+                        status
+                            .map(|status| div().mr(px(spacing::S4)).child(StatusDot::new(status))),
                     )
+                    .child(controls)
                     .child(
                         IconButton::new(("job-more", index), Icon::More, cx.tr(Text::JobOptions))
                             .size(ButtonSize::Small)
@@ -683,7 +691,36 @@ impl Workspace {
         let theme = cx.theme().clone();
         let language = cx.language();
         let banner = self.render_jobs_banner(cx);
-        let (edit, remove) = (job.clone(), job.uid);
+        let (edit, remove, play) = (job.clone(), job.uid, job.uid);
+        let run = self.job_run(&job.uid);
+        let stored = JobCenter::latest(cx, &job.uid);
+        let (line, status) = job_line(language, run, stored.as_ref(), now_ms());
+        let live = run.filter(|run| run.is_live());
+        let open = live.map(|run| run.uid());
+        let actions = match live {
+            Some(run) => div()
+                .flex()
+                .items_center()
+                .gap(px(spacing::S6))
+                .child(self.render_run_controls(run, "job-detail-controls", cx))
+                .when_some(open, |el, uid| {
+                    el.child(
+                        Button::new("job-detail-open", cx.tr(Text::OpenRun))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_run_session(uid, true, window, cx)
+                            })),
+                    )
+                })
+                .into_any_element(),
+            None => Button::new("job-detail-run", cx.tr(Text::RunJob))
+                .variant(ButtonVariant::Primary)
+                .size(ButtonSize::Small)
+                .icon(Icon::Play)
+                .on_click(cx.listener(move |this, _, window, cx| this.play_job(play, window, cx)))
+                .into_any_element(),
+        };
         let steps = job.steps.iter().enumerate().map(|(index, step)| {
             div()
                 .flex()
@@ -792,13 +829,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(spacing::S6))
-                            .child(
-                                Button::new("job-detail-run", cx.tr(Text::RunJob))
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Small)
-                                    .icon(Icon::Play)
-                                    .on_click(cx.listener(|this, _, _, cx| this.play_job(cx))),
-                            )
+                            .child(actions)
                             .child(
                                 Button::new("job-detail-edit", cx.tr(Text::Edit))
                                     .variant(ButtonVariant::Secondary)
@@ -822,9 +853,16 @@ impl Workspace {
                     .child(
                         div()
                             .px(px(spacing::S12 + spacing::S6))
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing::S6))
                             .text_size(px(font_size::SM))
                             .text_color(theme.text.tertiary.hsla())
-                            .child(cx.tr(Text::NoRunsYet)),
+                            .children(status.map(StatusDot::new))
+                            .child(match status {
+                                Some(_) => line,
+                                None => cx.tr(Text::NoRunsYet).to_string(),
+                            }),
                     ),
             )
             .into_any_element()
@@ -894,8 +932,11 @@ mod tests {
 
     #[test]
     fn rows_and_summaries_read_in_both_languages() {
-        assert_eq!(row_subtitle(Language::En), "Never run");
-        assert_eq!(row_subtitle(Language::Es), "Nunca se ejecutó");
+        assert_eq!(
+            job_line(Language::En, None, None, 0),
+            ("Never run".to_string(), None)
+        );
+        assert_eq!(job_line(Language::Es, None, None, 0).0, "Nunca se ejecutó");
         let mut deploy = job("Deploy", "", &["make", "make install"]);
         assert_eq!(
             job_summary(Language::En, &deploy),

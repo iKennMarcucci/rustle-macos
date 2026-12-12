@@ -128,6 +128,213 @@ pub fn job_copy(language: Language, name: &str) -> String {
     }
 }
 
+/// Says which step of a run is going.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `step` - The step, counted from 1.
+/// * `total` - How many steps the run has.
+///
+/// # Returns
+/// Text such as `Step 2/5` or `Paso 2/5`.
+pub fn step_progress(language: Language, step: usize, total: usize) -> String {
+    match language {
+        Language::En => format!("Step {step}/{total}"),
+        Language::Es => format!("Paso {step}/{total}"),
+    }
+}
+
+/// Says that a run is paused and where.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `step` - The step, counted from 1.
+/// * `total` - How many steps the run has.
+///
+/// # Returns
+/// Text such as `Paused · step 2/5` or `En pausa · paso 2/5`.
+pub fn paused_at(language: Language, step: usize, total: usize) -> String {
+    match language {
+        Language::En => format!("Paused · step {step}/{total}"),
+        Language::Es => format!("En pausa · paso {step}/{total}"),
+    }
+}
+
+/// Says when a failed step runs again.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `seconds` - Whole seconds left, at least 1.
+///
+/// # Returns
+/// Text such as `Retrying in 1 s` or `Reintento en 1 s`.
+pub fn retrying_in(language: Language, seconds: u64) -> String {
+    let seconds = seconds.max(1);
+    match language {
+        Language::En => format!("Retrying in {seconds} s"),
+        Language::Es => format!("Reintento en {seconds} s"),
+    }
+}
+
+/// Says at which step a run failed.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `step` - The step, counted from 1.
+///
+/// # Returns
+/// Text such as `Failed at step 3` or `Falló en el paso 3`.
+pub fn failed_at(language: Language, step: usize) -> String {
+    match language {
+        Language::En => format!("Failed at step {step}"),
+        Language::Es => format!("Falló en el paso {step}"),
+    }
+}
+
+/// Announces that a job's run succeeded.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Deploy finished` or `Deploy terminó`.
+pub fn job_finished(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} finished"),
+        Language::Es => format!("{name} terminó"),
+    }
+}
+
+/// Announces that a job's run ended after steps that were allowed to fail did.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Deploy finished with failures` or `Deploy terminó con fallos`.
+pub fn job_finished_with_failures(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} finished with failures"),
+        Language::Es => format!("{name} terminó con fallos"),
+    }
+}
+
+/// Announces that a job's run failed.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+/// * `step` - The failed step, counted from 1.
+///
+/// # Returns
+/// Text such as `Deploy failed at step 3` or `Deploy falló en el paso 3`.
+pub fn job_failed_at(language: Language, name: &str, step: usize) -> String {
+    match language {
+        Language::En => format!("{name} failed at step {step}"),
+        Language::Es => format!("{name} falló en el paso {step}"),
+    }
+}
+
+/// Announces that a job's run was stopped.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Deploy stopped` or `Deploy se detuvo`.
+pub fn job_stopped(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} stopped"),
+        Language::Es => format!("{name} se detuvo"),
+    }
+}
+
+/// Announces that a job's run could not start a step.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Deploy couldn't start` or `Deploy no pudo empezar`.
+pub fn job_not_started(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} couldn't start"),
+        Language::Es => format!("{name} no pudo empezar"),
+    }
+}
+
+/// Explains what quitting does to running jobs.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `count` - How many jobs are running.
+///
+/// # Returns
+/// Text such as `2 jobs are running. Rustle stops them before quitting.`.
+pub fn running_jobs(language: Language, count: usize) -> String {
+    match (language, count) {
+        (Language::En, 1) => "1 job is running. Rustle stops it before quitting.".to_string(),
+        (Language::En, _) => {
+            format!("{count} jobs are running. Rustle stops them before quitting.")
+        }
+        (Language::Es, 1) => "Hay 1 tarea en marcha. Rustle la detiene antes de salir.".to_string(),
+        (Language::Es, _) => {
+            format!("Hay {count} tareas en marcha. Rustle las detiene antes de salir.")
+        }
+    }
+}
+
+/// Says that a job is still running.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Deploy is still running.` or `Deploy sigue en marcha.`.
+pub fn still_running(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("{name} is still running."),
+        Language::Es => format!("{name} sigue en marcha."),
+    }
+}
+
+/// Titles the dialog that asks for a run's values.
+///
+/// # Arguments
+/// * `language` - The display language.
+/// * `name` - The job's name.
+///
+/// # Returns
+/// Text such as `Run Deploy` or `Ejecutar Deploy`.
+pub fn play_title(language: Language, name: &str) -> String {
+    match language {
+        Language::En => format!("Run {name}"),
+        Language::Es => format!("Ejecutar {name}"),
+    }
+}
+
+/// Shows a duration as a clock.
+///
+/// # Arguments
+/// * `millis` - The duration in milliseconds.
+///
+/// # Returns
+/// Text such as `00:34` or `1:02:03`.
+pub fn clock(millis: u128) -> String {
+    let seconds = millis / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
 /// Describes how much of the storage limit is in use.
 ///
 /// # Arguments
@@ -434,5 +641,23 @@ mod tests {
         );
         assert!(alias_hides_command(Language::Es, "ls").contains("“ls”"));
         assert!(alias_replaces_shell_alias(Language::En, "ll").contains("“ll”"));
+    }
+
+    #[test]
+    fn run_texts_count_steps_from_one_and_read_as_clocks() {
+        assert_eq!(step_progress(Language::En, 2, 5), "Step 2/5");
+        assert_eq!(paused_at(Language::Es, 1, 3), "En pausa · paso 1/3");
+        assert_eq!(retrying_in(Language::En, 0), "Retrying in 1 s");
+        assert_eq!(failed_at(Language::Es, 3), "Falló en el paso 3");
+        assert_eq!(
+            job_failed_at(Language::En, "Deploy", 2),
+            "Deploy failed at step 2"
+        );
+        assert_eq!(job_stopped(Language::Es, "Backup"), "Backup se detuvo");
+        assert!(running_jobs(Language::En, 1).starts_with("1 job is"));
+        assert!(running_jobs(Language::Es, 3).contains("3 tareas"));
+        assert_eq!(clock(0), "00:00");
+        assert_eq!(clock(34_999), "00:34");
+        assert_eq!(clock(3_723_000), "1:02:03");
     }
 }

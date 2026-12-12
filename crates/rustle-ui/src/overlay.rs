@@ -11,7 +11,7 @@ use rustle_core::metrics::{
     CubicBezier, Motion, TOAST_LIFETIME, font_size, font_weight, radius, size, spacing,
 };
 
-use crate::button::{ButtonSize, IconButton};
+use crate::button::{Button, ButtonSize, ButtonVariant, IconButton};
 use crate::icon::{Icon, IconView};
 use crate::state::{ToHsla, UiExt, play_click};
 
@@ -401,6 +401,7 @@ struct ToastItem {
     id: usize,
     kind: ToastKind,
     message: SharedString,
+    action: Option<(SharedString, ActionHandler)>,
 }
 
 #[derive(Default)]
@@ -422,12 +423,50 @@ impl ToastStack {
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.insert(kind, message.into(), None, cx);
+    }
+
+    /// Shows a toast with a button that runs an action and closes the toast.
+    ///
+    /// # Arguments
+    /// * `kind` - Info, success or error.
+    /// * `message` - The text.
+    /// * `label` - The button text.
+    /// * `action` - What the button does.
+    /// * `cx` - The stack's context.
+    pub fn push_action(
+        &mut self,
+        kind: ToastKind,
+        message: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        action: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let action: ActionHandler = Rc::new(action);
+        self.insert(kind, message.into(), Some((label.into(), action)), cx);
+    }
+
+    /// Adds a toast and closes it after the toast lifetime.
+    ///
+    /// # Arguments
+    /// * `kind` - Info, success or error.
+    /// * `message` - The text.
+    /// * `action` - The button text and what it does, if any.
+    /// * `cx` - The stack's context.
+    fn insert(
+        &mut self,
+        kind: ToastKind,
+        message: SharedString,
+        action: Option<(SharedString, ActionHandler)>,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         self.toasts.push(ToastItem {
             id,
             kind,
-            message: message.into(),
+            message,
+            action,
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -471,6 +510,16 @@ impl Render for ToastStack {
                 };
                 let id = toast.id;
                 let this = this.clone();
+                let action = toast.action.clone().map(|(label, run)| {
+                    let this = this.clone();
+                    Button::new(("toast-action", id), label)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Small)
+                        .on_click(move |_, window, cx| {
+                            run(window, cx);
+                            this.update(cx, |stack, cx| stack.dismiss(id, cx)).ok();
+                        })
+                });
                 div()
                     .id(("toast", id))
                     .role(Role::Alert)
@@ -496,6 +545,7 @@ impl Render for ToastStack {
                             .text_color(theme.text.primary.hsla())
                             .child(toast.message.clone()),
                     )
+                    .children(action)
                     .child(
                         IconButton::new(("toast-close", id), Icon::Close, close_label)
                             .size(ButtonSize::Small)

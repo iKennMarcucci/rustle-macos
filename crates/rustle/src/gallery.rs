@@ -75,6 +75,7 @@ pub struct Gallery {
     name: Entity<TextInput>,
     command: Entity<TextInput>,
     invalid: Entity<TextInput>,
+    secret: Entity<TextInput>,
     notifications: bool,
     compact: bool,
     tab: usize,
@@ -109,6 +110,11 @@ impl Gallery {
             input.set_invalid(true, cx);
             input
         });
+        let secret = cx.new(|cx| {
+            let mut input = TextInput::new("token", cx).mono().masked();
+            input.set_text("hunter22", cx);
+            input
+        });
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 set_system_appearance(cx, appearance_of(window.appearance()));
@@ -130,6 +136,7 @@ impl Gallery {
             name,
             command,
             invalid,
+            secret,
             notifications: true,
             compact: false,
             tab: 0,
@@ -158,6 +165,29 @@ impl Gallery {
         };
         self.toasts
             .update(cx, |toasts, cx| toasts.push(kind, message, cx));
+    }
+
+    /// Shows a toast with an Open button, as a finished job does.
+    ///
+    /// # Arguments
+    /// * `cx` - The view's context.
+    fn action_toast(&mut self, cx: &mut Context<Self>) {
+        let message = format::job_finished(cx.language(), "Deploy");
+        let label = cx.tr(Text::OpenRun);
+        let entity = cx.entity().downgrade();
+        self.toasts.update(cx, |toasts, cx| {
+            toasts.push_action(
+                ToastKind::Success,
+                message,
+                label,
+                move |_, cx| {
+                    entity
+                        .update(cx, |this, cx| this.toast(ToastKind::Info, cx))
+                        .ok();
+                },
+                cx,
+            )
+        });
     }
 
     /// Opens the sample dialog and focuses it for Escape.
@@ -486,7 +516,14 @@ impl Gallery {
                         Field::new(cx.tr(Text::Name), self.invalid.clone()).message(Some(
                             FieldMessage::Error(format::alias_bad_character(language, ' ').into()),
                         )),
-                    )),
+                    ))
+                    .child(
+                        div().w(px(220.0)).child(
+                            Field::new("token", self.secret.clone()).message(Some(
+                                FieldMessage::Hint(cx.tr(Text::SecretNotSaved).into()),
+                            )),
+                        ),
+                    ),
             )
             .child(
                 row()
@@ -713,6 +750,12 @@ impl Gallery {
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.toast(ToastKind::Error, cx)),
                             ),
+                    )
+                    .child(
+                        Button::new("toast-action", cx.tr(Text::OpenRun))
+                            .icon(Icon::Jobs)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_toast(cx))),
                     ),
             )
             .child(

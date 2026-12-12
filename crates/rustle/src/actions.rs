@@ -6,6 +6,7 @@ use rustle_ui::state::{UiExt, set_click_muted, set_language_preference, set_them
 
 use crate::gallery;
 use crate::terminal::{ClearBuffer, ResetZoom, ToggleFrameStats, ZoomIn, ZoomOut};
+use crate::workspace::Workspace;
 
 actions!(
     rustle,
@@ -40,12 +41,33 @@ actions!(
     ]
 );
 
+/// Quits through the main window, which asks first while jobs run; quits at once without it.
+///
+/// # Arguments
+/// * `cx` - Application context.
+fn quit(cx: &mut App) {
+    let asked = cx
+        .windows()
+        .into_iter()
+        .find_map(|handle| handle.downcast::<Workspace>())
+        .is_some_and(|handle| {
+            handle
+                .update(cx, |workspace, window, cx| {
+                    workspace.request_quit(window, cx)
+                })
+                .is_ok()
+        });
+    if !asked {
+        cx.quit();
+    }
+}
+
 /// Registers application actions, key bindings and the menu bar.
 ///
 /// # Arguments
 /// * `cx` - Application context.
 pub fn register(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+    cx.on_action(|_: &Quit, cx: &mut App| quit(cx));
     cx.on_action(|_: &UseSystemAppearance, cx: &mut App| apply_theme(cx, ThemeMode::System));
     cx.on_action(|_: &UseDarkAppearance, cx: &mut App| apply_theme(cx, ThemeMode::Dark));
     cx.on_action(|_: &UseLightAppearance, cx: &mut App| apply_theme(cx, ThemeMode::Light));
