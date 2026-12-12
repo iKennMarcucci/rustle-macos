@@ -9,12 +9,19 @@ use rustle_jobs::{
     Effect, Event, Outcome, Policy, ResolvedStep, Run, Signal, State, StepRecord, StepResult,
     StepState,
 };
-use rustle_pty::{GroupSignal, PtyCallbacks, PtyHandle, PtySize, SpawnSpec};
+use rustle_pty::{
+    GroupSignal, PtyCallbacks, PtyHandle, PtySize, SpawnSpec, group_alive, hangup_group,
+};
 use rustle_term::{Block, GridSize, Palette, SharedTerminal, Terminal};
 
 const HISTORY_LINES: usize = 10_000;
 const ZSH_SCRIPT: &str = "__c=$RUSTLE_JOB_COMMAND; __a=$RUSTLE_JOB_ALIASES; unset RUSTLE_JOB_COMMAND RUSTLE_JOB_ALIASES; [ -f \"$__a\" ] && . \"$__a\" 2>/dev/null; eval \"$__c\"";
 const BASH_PREFIX: &str = "shopt -s expand_aliases; ";
+const HANGUP_RETRIES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 pub const DEFAULT_SIZE: GridSize = GridSize {
     columns: 120,
     rows: 32,
@@ -173,6 +180,29 @@ pub fn block_title(steps: &[ResolvedStep], step: usize, attempt: u8) -> String {
         title.push_str(&format!(" · retry {attempt}/{retries}"));
     }
     title
+}
+
+/// Hangs up what a finished step left in its group, again a few times while members remain.
+///
+/// # Arguments
+/// * `group` - The step's process group.
+fn hang_up_leftovers(group: i32) {
+    hangup_group(group);
+    if !group_alive(group) {
+        return;
+    }
+    thread::Builder::new()
+        .name("rustle-job-hangup".to_string())
+        .spawn(move || {
+            for pause in HANGUP_RETRIES {
+                thread::sleep(pause);
+                if !group_alive(group) {
+                    return;
+                }
+                hangup_group(group);
+            }
+        })
+        .ok();
 }
 
 /// Maps a machine signal to a process-group signal.
@@ -400,7 +430,9 @@ impl Runner {
             return;
         };
         self.generation += 1;
-        self.pty = None;
+        if let Some(pty) = self.pty.take() {
+            hang_up_leftovers(pty.pid());
+        }
         self.block = {
             let mut terminal = self.terminal.lock();
             terminal.finish();

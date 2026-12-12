@@ -554,7 +554,7 @@ fn background_children_end_with_the_step_unless_they_ignore_hangup() {
         let mut watch = Watch::start(lab.spec(
             shell,
             &[(
-                "(trap '' HUP; exec sleep 30) & echo $! > stubborn; echo done",
+                "(trap '' HUP; : > ready; exec sleep 30) & echo $! > stubborn; while [ ! -f ready ]; do sleep 0.02; done; echo done",
                 Policy::Stop,
             )],
         ));

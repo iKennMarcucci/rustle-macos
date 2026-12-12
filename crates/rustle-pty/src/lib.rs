@@ -207,7 +207,7 @@ impl PtyHandle {
     /// * `signal` - Which signal: SIGSTOP, SIGCONT, SIGTERM, SIGKILL or SIGHUP.
     ///
     /// # Errors
-    /// Returns the OS error from `killpg`; a group that is already gone is not an error.
+    /// Returns the OS error from `killpg`; a group that is gone or holds no process it may signal is not an error.
     pub fn signal(&self, signal: GroupSignal) -> io::Result<()> {
         if self.has_exited() {
             return Ok(());
@@ -220,7 +220,7 @@ impl PtyHandle {
             GroupSignal::Hangup => libc::SIGHUP,
         };
         match sys::signal_group(self.pid, number) {
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) => Ok(()),
             other => other,
         }
     }
@@ -318,6 +318,14 @@ pub fn login_argv0(shell: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sh".to_string());
     format!("-{name}")
+}
+
+/// Sends SIGHUP to a process group, ignoring a group that is gone or cannot be signaled.
+///
+/// # Arguments
+/// * `group` - The process group id.
+pub fn hangup_group(group: i32) {
+    let _ = sys::signal_group(group, libc::SIGHUP);
 }
 
 /// Tells whether a process group still has a member.
