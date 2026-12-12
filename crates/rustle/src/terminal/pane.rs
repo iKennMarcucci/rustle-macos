@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
     StyledText, Subscription, Task, UTF16Selection, UnderlineStyle, Window, div, point, prelude::*,
     px,
 };
+use rustle_alias::aliases_path;
 use rustle_core::i18n::Text;
 use rustle_core::metrics::{font_size, radius, spacing, terminal_font};
 use rustle_core::ports::SystemPreferences;
@@ -35,6 +37,9 @@ use rustle_ui::icon::{Icon, IconView};
 use rustle_ui::input;
 use rustle_ui::overlay::{MenuAction, MenuEntry, PopoverMenu};
 use rustle_ui::state::{ToHsla, UiExt, UiState};
+
+use crate::NO_ACTIVATE_VARIABLE;
+use crate::aliases::{AliasBook, described, with_managed};
 
 use super::blocks::{self, BlockLink, BlockView, Composition, Interaction, Labels, git_branch};
 use super::command::{CommandLine, SearchView, clean};
@@ -164,6 +169,7 @@ pub struct TerminalPane {
     recorded_through: u64,
     finished: Vec<(Block, Option<String>)>,
     restored: Option<Vec<Block>>,
+    typed_later: Option<String>,
     io: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -320,6 +326,7 @@ impl TerminalPane {
                 this.terminal.lock().set_palette(palette);
                 cx.notify();
             }),
+            cx.observe_global::<AliasBook>(|this: &mut Self, cx| this.refresh_index(cx)),
             cx.observe_global::<TerminalSettings>(|this: &mut Self, cx| {
                 this.arm_stats_refresh(cx);
                 cx.notify();
@@ -372,6 +379,7 @@ impl TerminalPane {
             recorded_through: 0,
             finished: Vec::new(),
             restored: None,
+            typed_later: None,
             io: None,
             _subscriptions: subscriptions,
         };
@@ -416,6 +424,73 @@ impl TerminalPane {
     /// True when the menu, ghost text and generators are on.
     pub fn suggestions(&self) -> bool {
         self.command.suggestions()
+    }
+
+    /// Puts text in the command editor in place of what it holds, undoably, focuses the pane and suggests.
+    ///
+    /// # Arguments
+    /// * `text` - The text to type.
+    /// * `window` - The window hosting the pane.
+    /// * `cx` - The pane's context.
+    ///
+    /// # Returns
+    /// False when the editor is not taking input, such as while a command runs.
+    pub fn type_command(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editor_active() || self.command.searching() {
+            return false;
+        }
+        self.replace_editor_text(text, cx);
+        self.focus.focus(window, cx);
+        true
+    }
+
+    /// Types text into the command editor once the shell first waits for a command.
+    ///
+    /// # Arguments
+    /// * `text` - The text to type.
+    pub fn type_when_ready(&mut self, text: &str) {
+        self.typed_later = Some(text.to_string());
+    }
+
+    /// Replaces the editor text as one undoable edit and refreshes the suggestions.
+    ///
+    /// # Arguments
+    /// * `text` - The new text.
+    /// * `cx` - The pane's context.
+    fn replace_editor_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let length = self.command.input().text().len();
+        self.command.input_mut().replace(0..length, text);
+        self.menu = None;
+        self.suggest(false, cx);
+        self.view.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Returns the aliases the shell reported at its last prompt.
+    ///
+    /// # Returns
+    /// Name and value pairs, empty before the shell reports or for shells without integration.
+    pub fn shell_aliases(&self) -> Vec<(String, String)> {
+        self.command
+            .metadata()
+            .map(|metadata| metadata.aliases.clone())
+            .unwrap_or_default()
+    }
+
+    /// Tells whether a name already runs a command, builtin or function in this pane's shell.
+    ///
+    /// # Arguments
+    /// * `name` - The name.
+    ///
+    /// # Returns
+    /// True when an alias of that name would hide it.
+    pub fn names_command(&self, name: &str) -> bool {
+        self.command.names_command(name)
     }
 
     /// Turns the menu, ghost text and generators on or off for this pane.
@@ -836,16 +911,19 @@ impl TerminalPane {
         let zdotdir = std::env::var("ZDOTDIR")
             .ok()
             .filter(|value| !value.is_empty());
+        let aliases = aliases_path(&home_dir());
         let launch = launch(LaunchRequest {
             program: &spec.program,
             integration_dir: &folder,
             nonce: &nonce,
             inherited_zdotdir: zdotdir.as_deref(),
+            aliases: Some(&aliases),
         });
         spec.argv0 = Some(launch.argv0);
         spec.args = launch.args;
         spec.env.extend(launch.env);
         spec.env_remove.extend(launch.env_remove);
+        spec.env_remove.push(NO_ACTIVATE_VARIABLE.to_string());
         spec.env_remove
             .retain(|key| !spec.env.iter().any(|(name, _)| name == key));
         if launch.kind.integrated() {
@@ -951,6 +1029,9 @@ impl TerminalPane {
                 MarkerKind::State | MarkerKind::Clear => {}
             }
         }
+        if ready && let Some(text) = self.typed_later.take() {
+            self.replace_editor_text(&text, cx);
+        }
         if ready
             && let Some(text) = self.command.take_queued()
             && !self.deliver_submission(&text, cx)
@@ -1001,7 +1082,7 @@ impl TerminalPane {
         }));
     }
 
-    /// Rebuilds the command index off the main thread, rereading only `PATH` folders that changed.
+    /// Rebuilds the command index off the main thread with the managed aliases, rereading only changed `PATH` folders.
     ///
     /// # Arguments
     /// * `cx` - The pane's context.
@@ -1010,13 +1091,19 @@ impl TerminalPane {
             return;
         };
         let paths = self.command.paths();
+        let managed = if self.command.kind().integrated() {
+            AliasBook::aliases(cx)
+        } else {
+            Arc::default()
+        };
         self.index_task = Some(cx.spawn(async move |this, cx| {
             let (index, commands) = cx
                 .background_executor()
                 .spawn(async move {
+                    let metadata = with_managed(&metadata, &managed);
                     (
                         CommandIndex::new(&metadata, paths.as_ref()),
-                        Commands::new(&metadata, paths.as_ref()),
+                        described(Commands::new(&metadata, paths.as_ref()), &managed),
                     )
                 })
                 .await;

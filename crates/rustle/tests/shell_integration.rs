@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rustle_alias::{Alias, delete, save};
 use rustle_core::color::Rgba;
 use rustle_core::shell::{MarkerKind, ShellMarker};
 use rustle_pty::{PtyCallbacks, PtyHandle, PtySize, SpawnSpec};
@@ -14,6 +15,7 @@ use rustle_shell::{
     CommandIndex, Delivery, Dialect, INTEGRATION_FILES, LaunchRequest, PathScanner, ShellKind,
     ShellMetadata, analyze, deliver, launch, parse_history, run_file, sanitize,
 };
+use rustle_store::FileAliasFs;
 use rustle_term::{GridSize, Palette, SharedTerminal, Terminal};
 
 const NONCE: &str = "5ca1ab1e0ddba11c0ffee00d15ea5e01";
@@ -54,6 +56,7 @@ struct Options<'a> {
     user_zdotdir: Option<&'a str>,
     env: &'a [(&'a str, &'a str)],
     blocks: bool,
+    aliases: bool,
 }
 
 impl<'a> Options<'a> {
@@ -64,6 +67,7 @@ impl<'a> Options<'a> {
             user_zdotdir: None,
             env: &[],
             blocks: false,
+            aliases: false,
         }
     }
 }
@@ -103,6 +107,10 @@ impl Shell {
             integration_dir: &integration,
             nonce: NONCE,
             inherited_zdotdir: user_zdotdir.as_deref(),
+            aliases: options
+                .aliases
+                .then(|| home.join(".config/rustle/aliases.sh"))
+                .as_deref(),
         });
         let mut env = launch.env.clone();
         env.extend([
@@ -818,4 +826,130 @@ fn markers_with_another_nonce_are_ignored() {
         ]
     );
     assert_eq!(shell.terminal.lock().foreign_markers(), 1);
+}
+
+fn alias_of(shell: &Shell, name: &str) -> Option<String> {
+    latest_metadata(shell)
+        .aliases
+        .into_iter()
+        .find(|(alias, _)| alias == name)
+        .map(|(_, value)| value)
+}
+
+fn check_aliases(shell: &mut Shell, kind: ShellKind) {
+    let home = PathBuf::from(shell.home());
+    assert_eq!(alias_of(shell, "gs").as_deref(), Some("echo rustle-gs"));
+    assert_eq!(alias_of(shell, "keep").as_deref(), Some("echo rc-keep"));
+    check_submission(shell, kind, "gs", &["rustle-gs"], 0);
+    save(
+        &FileAliasFs,
+        &home,
+        None,
+        Alias::new("hi", "echo 'hello  there'", Some("Greets")),
+    )
+    .unwrap();
+    let markers = shell.submit(kind, "hi");
+    assert_eq!(shell.last_block().2, vec!["hello  there"]);
+    let reported = metadata(&markers).unwrap();
+    assert!(
+        reported
+            .aliases
+            .iter()
+            .any(|(name, value)| name == "hi" && value == "echo 'hello  there'")
+    );
+    save(
+        &FileAliasFs,
+        &home,
+        Some("hi"),
+        Alias::new("hey", "echo changed", None),
+    )
+    .unwrap();
+    check_submission(shell, kind, "hey", &["changed"], 0);
+    assert_eq!(alias_of(shell, "hi"), None);
+    check_submission(shell, kind, "test -z lastword", &[], 1);
+    save(&FileAliasFs, &home, None, Alias::new("ll", "ls -la", None)).unwrap();
+    check_submission(shell, kind, "echo \"$? $_\"", &["1 lastword"], 0);
+    delete(&FileAliasFs, &home, "hey").unwrap();
+    let (_, code, _) = {
+        shell.submit(kind, "hey");
+        shell.last_block()
+    };
+    assert_eq!(code, Some(127));
+    assert_eq!(alias_of(shell, "hey"), None);
+    assert_eq!(alias_of(shell, "ll").as_deref(), Some("ls -la"));
+    let file = home.join(".config/rustle/aliases.sh");
+    fs::write(&file, "alias broken='never closed\n").unwrap();
+    let markers = shell.submit(kind, "echo still two");
+    let starts = kinds(&markers);
+    assert_eq!(
+        starts
+            .iter()
+            .filter(|kind| **kind == MarkerKind::CommandStart)
+            .count(),
+        1
+    );
+    {
+        let terminal = shell.terminal.lock();
+        let blocks = terminal.blocks();
+        let [.., command, notice] = blocks else {
+            panic!("expected the command and the notice");
+        };
+        assert_eq!(command.info.command, "echo still two");
+        let output: Vec<String> = command
+            .lines
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect();
+        assert_eq!(output, ["still two"]);
+        assert!(notice.info.command.is_empty());
+        assert!(
+            notice
+                .lines
+                .iter()
+                .any(|line| line.text().contains("aliases.sh"))
+        );
+    }
+    check_submission(shell, kind, "echo again", &["again"], 0);
+    fs::remove_file(&file).unwrap();
+    check_submission(shell, kind, "echo gone", &["gone"], 0);
+    assert_eq!(alias_of(shell, "ll"), None);
+    assert_eq!(alias_of(shell, "keep").as_deref(), Some("echo rc-keep"));
+    check_submission(
+        shell,
+        kind,
+        "printf '<%s|%s>\\n' \"${RUSTLE_ALIASES-gone}\" \"$(env | grep -c RUSTLE_)\"",
+        &["<gone|0>"],
+        0,
+    );
+}
+
+const RC_ALIASES: &str = "alias gs='echo rc-gs'\nalias keep='echo rc-keep'\n";
+const RUSTLE_ALIASES: &str = "# Rustle aliases.\n\n# Short status\nalias gs='echo rustle-gs'\n";
+
+#[test]
+fn zsh_loads_rustle_aliases_and_reloads_them_before_each_submission() {
+    let files = [
+        ("home/.zshrc", RC_ALIASES),
+        ("home/.config/rustle/aliases.sh", RUSTLE_ALIASES),
+    ];
+    let mut options = Options::new("/bin/zsh");
+    options.files = &files;
+    options.blocks = true;
+    options.aliases = true;
+    let mut shell = Shell::start(options);
+    check_aliases(&mut shell, ShellKind::Zsh);
+}
+
+#[test]
+fn bash_loads_rustle_aliases_and_reloads_them_before_each_submission() {
+    let files = [
+        ("home/.bash_profile", RC_ALIASES),
+        ("home/.config/rustle/aliases.sh", RUSTLE_ALIASES),
+    ];
+    let mut options = Options::new("/bin/bash");
+    options.files = &files;
+    options.blocks = true;
+    options.aliases = true;
+    let mut shell = Shell::start(options);
+    check_aliases(&mut shell, ShellKind::Bash);
 }

@@ -5,10 +5,12 @@ use gpui::{
     WindowOptions, div, prelude::*, px, size,
 };
 use rustle_core::color::Rgba;
+use rustle_core::format;
 use rustle_core::i18n::{Language, LanguagePreference, Text};
-use rustle_core::metrics::{font_size, font_weight, radius, spacing};
+use rustle_core::metrics::{font_size, font_weight, radius, spacing, terminal_font};
 use rustle_core::theme::{Theme, ThemeMode};
 use rustle_ui::button::{Button, ButtonSize, ButtonVariant, IconButton};
+use rustle_ui::field::{Field, FieldMessage};
 use rustle_ui::icon::Icon;
 use rustle_ui::input::TextInput;
 use rustle_ui::kbd::Kbd;
@@ -72,6 +74,7 @@ pub struct Gallery {
     focus: FocusHandle,
     name: Entity<TextInput>,
     command: Entity<TextInput>,
+    invalid: Entity<TextInput>,
     notifications: bool,
     compact: bool,
     tab: usize,
@@ -99,7 +102,13 @@ impl Gallery {
         let name_hint = cx.tr(Text::NamePlaceholder);
         let command_hint = cx.tr(Text::CommandPlaceholder);
         let name = cx.new(|cx| TextInput::new(name_hint, cx));
-        let command = cx.new(|cx| TextInput::new(command_hint, cx));
+        let command = cx.new(|cx| TextInput::new(command_hint, cx).mono());
+        let invalid = cx.new(|cx| {
+            let mut input = TextInput::new("", cx).mono();
+            input.set_text("my alias", cx);
+            input.set_invalid(true, cx);
+            input
+        });
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 set_system_appearance(cx, appearance_of(window.appearance()));
@@ -120,6 +129,7 @@ impl Gallery {
             focus,
             name,
             command,
+            invalid,
             notifications: true,
             compact: false,
             tab: 0,
@@ -447,13 +457,7 @@ impl Gallery {
     /// # Returns
     /// The input samples.
     fn render_inputs(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let label = |text: &'static str| {
-            div()
-                .text_size(px(font_size::SM))
-                .text_color(theme.text.secondary.hsla())
-                .child(text)
-        };
+        let language = cx.language();
         div()
             .flex()
             .flex_col()
@@ -464,22 +468,19 @@ impl Gallery {
                     .items_start()
                     .child(
                         div()
-                            .w(px(260.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(spacing::S6))
-                            .child(label(cx.tr(Text::Name)))
-                            .child(self.name.clone()),
+                            .w(px(220.0))
+                            .child(Field::new(cx.tr(Text::Name), self.name.clone())),
                     )
-                    .child(
-                        div()
-                            .w(px(260.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(spacing::S6))
-                            .child(label(cx.tr(Text::Command)))
-                            .child(self.command.clone()),
-                    ),
+                    .child(div().w(px(220.0)).child(
+                        Field::new(cx.tr(Text::Command), self.command.clone()).message(Some(
+                            FieldMessage::Hint(format::alias_hides_command(language, "ls").into()),
+                        )),
+                    ))
+                    .child(div().w(px(220.0)).child(
+                        Field::new(cx.tr(Text::Name), self.invalid.clone()).message(Some(
+                            FieldMessage::Error(format::alias_bad_character(language, ' ').into()),
+                        )),
+                    )),
             )
             .child(
                 row()
@@ -931,6 +932,17 @@ impl Render for Gallery {
             .at(position)
         });
         let modal = self.modal_open.then(|| {
+            let theme = cx.theme().clone();
+            let sample = div()
+                .p(px(spacing::S8))
+                .rounded(px(radius::CONTROL))
+                .bg(theme.surface[1].hsla())
+                .border_1()
+                .border_color(theme.border.subtle.hsla())
+                .font_family(terminal_font::FAMILY)
+                .text_size(px(font_size::XS))
+                .text_color(theme.text.primary.hsla())
+                .child("rm -rf ~/Library/Caches/example");
             let close = cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx));
             let cancel = cx.listener(|this, _, window, cx| this.close_modal(window, cx));
             let confirm = cx.listener(|this, _, window, cx| {
@@ -944,6 +956,7 @@ impl Render for Gallery {
                 move |window, cx| close(&(), window, cx),
             )
             .focus(self.modal_focus.clone())
+            .content(sample)
             .action(Button::new("modal-cancel", cx.tr(Text::Cancel)).on_click(cancel))
             .action(
                 Button::new("modal-confirm", cx.tr(Text::Delete))

@@ -29,6 +29,7 @@ rustle-shell = { path = "crates/rustle-shell" }
 rustle-editor = { path = "crates/rustle-editor" }
 rustle-session = { path = "crates/rustle-session" }
 rustle-store = { path = "crates/rustle-store" }
+rustle-alias = { path = "crates/rustle-alias" }
 rustle-pty = { path = "crates/rustle-pty" }
 rustle-core = { path = "crates/rustle-core" }
 rustle-ui = { path = "crates/rustle-ui" }

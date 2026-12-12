@@ -1533,7 +1533,7 @@ fn wrap_text(text: &str, columns: u16) -> Vec<String> {
 ///
 /// # Returns
 /// The display path.
-fn display_path(cwd: &str, home: &str) -> String {
+pub(crate) fn display_path(cwd: &str, home: &str) -> String {
     if home.is_empty() {
         return cwd.to_string();
     }

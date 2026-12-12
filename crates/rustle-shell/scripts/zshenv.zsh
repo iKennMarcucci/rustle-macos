@@ -4,12 +4,13 @@ else
   builtin unset ZDOTDIR
 fi
 builtin unset RUSTLE_USER_ZDOTDIR
-typeset -g __rustle_nonce=${RUSTLE_NONCE-}
-builtin unset RUSTLE_NONCE
+typeset -g __rustle_nonce=${RUSTLE_NONCE-} __rustle_aliases=${RUSTLE_ALIASES-}
+builtin unset RUSTLE_NONCE RUSTLE_ALIASES
 
 if [[ -o interactive && -n $__rustle_nonce ]]; then
   typeset -gi __rustle_running=0 __rustle_started=0
-  typeset -g __rustle_fingerprint=
+  typeset -g __rustle_fingerprint= __rustle_aliases_text=
+  typeset -ga __rustle_aliases_names=()
   typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
 
   __rustle_hex() {
@@ -47,6 +48,35 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     __rustle_mark M "$record"
   }
 
+  __rustle_aliases_parse() {
+    builtin unfunction __rustle_aliases_check 2>/dev/null
+    functions[__rustle_aliases_check]=$1 2>/dev/null
+    local parsed=$+functions[__rustle_aliases_check]
+    builtin unfunction __rustle_aliases_check 2>/dev/null
+    (( parsed ))
+  }
+
+  __rustle_aliases_sync() {
+    emulate -L zsh
+    [[ -n $__rustle_aliases ]] || return 0
+    local text= line name
+    [[ -f $__rustle_aliases && -r $__rustle_aliases ]] && text=$(<$__rustle_aliases)
+    [[ $text == "$__rustle_aliases_text" ]] && return 0
+    [[ $1 == submit ]] && ! __rustle_aliases_parse "$text" && return 0
+    __rustle_aliases_text=$text
+    for name in $__rustle_aliases_names; do
+      builtin unalias -- $name 2>/dev/null
+    done
+    __rustle_aliases_names=()
+    for line in ${(f)text}; do
+      [[ $line == 'alias '*=* ]] || continue
+      name=${${line#alias }%%=*}
+      [[ -n $name && $name != [-+]* && $name != *[^A-Za-z0-9_.+:@,%-]* ]] && __rustle_aliases_names+=($name)
+    done
+    [[ -n $text ]] && builtin source $__rustle_aliases
+    return 0
+  }
+
   __rustle_report() {
     __rustle_mark P "$PWD"
     __rustle_metadata
@@ -82,6 +112,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     __rustle_keys
     (( ${+functions[clear]} || ${+aliases[clear]} )) || functions[clear]='__rustle_clear "$@"'
     __rustle_mark R "zsh $ZSH_VERSION"
+    __rustle_aliases_sync
     __rustle_report
     __rustle_prompt
   }
@@ -92,6 +123,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
       __rustle_running=0
       __rustle_mark D $code
     fi
+    __rustle_aliases_sync
     __rustle_report
     __rustle_hooks
     __rustle_widget_hooks
@@ -108,6 +140,7 @@ if [[ -o interactive && -n $__rustle_nonce ]]; then
     local text
     zle .bracketed-paste text
     BUFFER=$text
+    __rustle_aliases_sync submit
     zle .accept-line
   }
 

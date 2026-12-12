@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustle-alias.workspace = true
 rustle-session.workspace = true
 rustle-term.workspace = true
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod button;
+pub mod field;
 pub mod icon;
 pub mod input;
 pub mod kbd;

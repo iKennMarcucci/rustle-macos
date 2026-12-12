@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, Styled, Window, div, prelude::*, px,
 };
-use rustle_core::metrics::{font_size, font_weight, radius, size, spacing};
+use rustle_core::metrics::{font_size, font_weight, radius, size, spacing, terminal_font};
 
 use crate::button::{ClickHandler, focus_ring};
 use crate::icon::{Icon, IconView};
@@ -87,6 +87,7 @@ pub struct ListRow {
     icon: Option<Icon>,
     trailing: Option<AnyElement>,
     selected: bool,
+    mono: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -107,8 +108,18 @@ impl ListRow {
             icon: None,
             trailing: None,
             selected: false,
+            mono: false,
             on_click: None,
         }
+    }
+
+    /// Draws the title in the terminal's monospaced font, for names the user types.
+    ///
+    /// # Returns
+    /// The row.
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
     }
 
     /// Sets the secondary text line.
@@ -235,6 +246,7 @@ impl RenderOnce for ListRow {
                             .text_size(px(font_size::MD))
                             .font_weight(FontWeight(font_weight::MEDIUM))
                             .text_color(theme.text.primary.hsla())
+                            .when(self.mono, |el| el.font_family(terminal_font::FAMILY))
                             .child(self.title),
                     )
                     .when_some(self.subtitle, |el, subtitle| {

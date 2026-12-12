@@ -16,6 +16,7 @@ use gpui::{App, Global, KeyBinding, actions};
 use rustle_core::metrics::terminal_font;
 use rustle_ui::input as text_input;
 
+pub(crate) use blocks::display_path;
 pub use pane::{PaneEvent, PaneStatus, TerminalPane};
 pub use shell::{state_root, state_root_in};
 

@@ -1,0 +1,16 @@
+pub const TRICKY_VALUES: [&str; 14] = [
+    "git status",
+    "it's",
+    "say \"hi\" 'there'",
+    "echo $HOME",
+    "echo `date` $(pwd)",
+    "ls | grep x && echo done!",
+    "echo #not a comment",
+    "printf '100%%\\n'",
+    "  spaced  ",
+    "tab\there",
+    "back\\slash\\\\",
+    "héllo ✓ 🚀",
+    "sudo ",
+    "''''",
+];
