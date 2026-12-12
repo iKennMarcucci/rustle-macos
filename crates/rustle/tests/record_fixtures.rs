@@ -288,6 +288,7 @@ fn session(program: &str, home: &Path, integration: &Path, script: &[Step]) -> V
         cwd: home.to_path_buf(),
         env,
         env_remove,
+        clear_env: false,
         size: PtySize {
             cols: COLUMNS,
             rows: ROWS,

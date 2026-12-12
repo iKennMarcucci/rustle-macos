@@ -258,6 +258,32 @@ impl Terminal {
         self.use_engine(BlockEngine::process(title, cwd, Limits::DEFAULT));
     }
 
+    /// Starts a process-lifetime block, resetting the terminal when an earlier one finished.
+    ///
+    /// # Arguments
+    /// * `title` - The block header.
+    /// * `cwd` - The folder the process runs in.
+    ///
+    /// # Returns
+    /// False when a block is still running.
+    pub fn begin_process_block(&mut self, title: &str, cwd: &str) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            self.start_process_block(title, cwd);
+            return true;
+        };
+        if engine.phase() != Phase::Idle {
+            return false;
+        }
+        self.carry.take();
+        self.parser.advance(&mut self.term, b"\x1bc");
+        engine.begin_process(title, cwd);
+        self.live_floor = None;
+        self.dirty = true;
+        self.drain_events();
+        self.replies.clear();
+        true
+    }
+
     /// Changes how many history lines the live grid holds before moving the oldest ones into blocks.
     ///
     /// # Arguments

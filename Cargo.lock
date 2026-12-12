@@ -3939,6 +3939,7 @@ dependencies = [
  "rustle-alias",
  "rustle-core",
  "rustle-editor",
+ "rustle-jobs",
  "rustle-macos",
  "rustle-pty",
  "rustle-session",
@@ -3986,6 +3987,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "rustle-core",
+ "rustle-jobs",
 ]
 
 [[package]]
@@ -4020,6 +4022,7 @@ version = "0.0.0"
 dependencies = [
  "rustle-alias",
  "rustle-core",
+ "rustle-jobs",
  "rustle-session",
  "rustle-term",
 ]

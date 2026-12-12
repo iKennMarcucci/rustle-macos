@@ -417,6 +417,43 @@ fn process_blocks_end_with_the_program() {
     );
 }
 
+#[test]
+fn process_blocks_follow_one_another_with_a_clean_terminal() {
+    let mut term = terminal(40, 6);
+    assert!(term.begin_process_block("1/2 · make", "/tmp"));
+    assert!(!term.begin_process_block("too early", "/tmp"));
+    term.feed(b"kept\r\n\x1b[?1049h\x1b[?1000h\x1b[?2004hfull screen\x1b]0;app\x07\x1b[1;31m");
+    term.finish();
+    term.process_exited(1);
+    assert!(term.begin_process_block("2/2 · test", "/srv"));
+    assert_eq!(term.phase(), Some(Phase::Running));
+    assert_eq!(term.cwd(), "/srv");
+    let modes = term.modes();
+    assert!(!modes.alt_screen && !modes.bracketed_paste);
+    assert_eq!(modes.mouse, Default::default());
+    term.feed(b"plain\r\n");
+    term.finish();
+    term.process_exited(0);
+    assert_eq!(
+        summary(&term),
+        vec![
+            (
+                BlockKind::Process,
+                "1/2 · make".into(),
+                Some(1),
+                vec!["kept".into()]
+            ),
+            (
+                BlockKind::Process,
+                "2/2 · test".into(),
+                Some(0),
+                vec!["plain".into()]
+            ),
+        ]
+    );
+    assert!(term.take_replies().is_empty());
+}
+
 fn joined(lines: impl Iterator<Item = (String, bool)>) -> Vec<String> {
     let mut out = Vec::new();
     let mut open = String::new();

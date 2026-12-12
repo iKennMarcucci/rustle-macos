@@ -19,9 +19,9 @@ use crate::sqlite::{Connection, Row, SqlError, Value};
 
 pub const INDEX_FILE: &str = "index.sqlite";
 const SESSIONS_DIR: &str = "sessions";
-const TRASH_DIR: &str = ".trash";
+pub(crate) const TRASH_DIR: &str = ".trash";
 const PANES_DIR: &str = "panes";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const OPEN: &str = "open";
 const CLOSED: &str = "closed";
 const DELETING: &str = "deleting";
@@ -70,6 +70,81 @@ const MIGRATE_V2: &str = "
 ALTER TABLE panes ADD COLUMN suggestions INTEGER NOT NULL DEFAULT 1;
 PRAGMA user_version = 2;
 ";
+const MIGRATE_V3: &str = "
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('visible', 'background')),
+    schedule_kind TEXT NOT NULL CHECK (schedule_kind IN ('off', 'minutes', 'hours', 'days', 'cron')),
+    schedule_value TEXT NOT NULL,
+    schedule_anchor INTEGER,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'live' CHECK (state IN ('live', 'deleting'))
+);
+CREATE TABLE job_steps (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('stop', 'continue', 'retry')),
+    retries INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job_id, position)
+);
+CREATE TABLE job_variables (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    default_value TEXT,
+    secret INTEGER NOT NULL DEFAULT 0,
+    last_value TEXT,
+    PRIMARY KEY (job_id, name)
+);
+CREATE TABLE job_env (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (job_id, position)
+);
+CREATE TABLE job_runs (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    trigger TEXT NOT NULL CHECK (trigger IN ('manual', 'scheduled')),
+    state TEXT NOT NULL CHECK (state IN ('running', 'finished', 'interrupted', 'skipped', 'deleting')),
+    outcome TEXT,
+    step INTEGER,
+    reason TEXT,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    started INTEGER NOT NULL,
+    finished INTEGER,
+    bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX job_runs_job ON job_runs(job_id, started);
+CREATE TABLE job_run_steps (
+    run_id INTEGER NOT NULL REFERENCES job_runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    step INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    exit INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('ok', 'failed', 'stopped', 'not_run')),
+    started INTEGER,
+    duration INTEGER,
+    segment INTEGER,
+    offset INTEGER,
+    length INTEGER,
+    PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+PRAGMA user_version = 3;
+";
 const SUMMARY_COLUMNS: &str = "s.uid, s.title, s.custom_title, s.created, s.last_active, s.pinned, s.state, s.bytes, (SELECT COUNT(*) FROM commands c WHERE c.session_id = s.id)";
 const LIST_ORDER: &str = "ORDER BY s.pinned DESC, s.last_active DESC, s.id DESC";
 
@@ -80,9 +155,10 @@ struct Cursor {
 }
 
 pub struct SqliteStore {
-    connection: Connection,
-    root: PathBuf,
+    pub(crate) connection: Connection,
+    pub(crate) root: PathBuf,
     cursors: RefCell<HashMap<SessionUid, Cursor>>,
+    pub(crate) run_cursors: RefCell<HashMap<rustle_jobs::RunUid, (u32, u64)>>,
 }
 
 /// Converts a database error.
@@ -92,7 +168,7 @@ pub struct SqliteStore {
 ///
 /// # Returns
 /// The store error.
-fn db(error: SqlError) -> StoreError {
+pub(crate) fn db(error: SqlError) -> StoreError {
     StoreError::Database(error.0)
 }
 
@@ -103,7 +179,7 @@ fn db(error: SqlError) -> StoreError {
 ///
 /// # Returns
 /// The store error.
-fn io_error(error: io::Error) -> StoreError {
+pub(crate) fn io_error(error: io::Error) -> StoreError {
     StoreError::Io(error.to_string())
 }
 
@@ -114,7 +190,7 @@ fn io_error(error: io::Error) -> StoreError {
 ///
 /// # Errors
 /// Returns the I/O error.
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
@@ -229,12 +305,23 @@ impl SqliteStore {
                     .query("PRAGMA journal_mode=WAL", &[], |row| row.text(0))
                     .map_err(db)?;
                 connection
-                    .transaction(|| connection.batch(SCHEMA))
+                    .transaction(|| {
+                        connection.batch(SCHEMA)?;
+                        connection.batch(MIGRATE_V3)
+                    })
                     .map_err(db)?;
             }
             Some(1) => {
                 connection
-                    .transaction(|| connection.batch(MIGRATE_V2))
+                    .transaction(|| {
+                        connection.batch(MIGRATE_V2)?;
+                        connection.batch(MIGRATE_V3)
+                    })
+                    .map_err(db)?;
+            }
+            Some(2) => {
+                connection
+                    .transaction(|| connection.batch(MIGRATE_V3))
                     .map_err(db)?;
             }
             Some(SCHEMA_VERSION) => {}
@@ -248,6 +335,7 @@ impl SqliteStore {
             connection,
             root: root.to_path_buf(),
             cursors: RefCell::new(HashMap::new()),
+            run_cursors: RefCell::new(HashMap::new()),
         })
     }
 
@@ -392,7 +480,7 @@ impl SqliteStore {
     ///
     /// # Returns
     /// The database, WAL and shared-memory file sizes added up.
-    fn index_bytes(&self) -> u64 {
+    pub(crate) fn index_bytes(&self) -> u64 {
         ["", "-wal", "-shm"]
             .iter()
             .map(|suffix| {
@@ -429,7 +517,7 @@ impl SqliteStore {
     ///
     /// # Errors
     /// Returns the database failure.
-    fn compact(&self) -> Result<(), StoreError> {
+    pub(crate) fn compact(&self) -> Result<(), StoreError> {
         self.connection
             .query("PRAGMA incremental_vacuum", &[], |_| ())
             .map_err(db)?;
@@ -469,7 +557,7 @@ impl SqliteStore {
     ///
     /// # Errors
     /// Returns the I/O error.
-    fn empty_trash(&self) -> Result<u64, StoreError> {
+    pub(crate) fn empty_trash(&self) -> Result<u64, StoreError> {
         let trash = self.root.join(TRASH_DIR);
         let mut freed = 0;
         for entry in fs::read_dir(&trash).map_err(io_error)?.flatten() {
@@ -1012,7 +1100,7 @@ mod tests {
         let index = root.join(INDEX_FILE);
         Connection::open(&index)
             .unwrap()
-            .batch("ALTER TABLE panes DROP COLUMN suggestions; PRAGMA user_version = 1;")
+            .batch("ALTER TABLE panes DROP COLUMN suggestions; DROP TABLE job_run_steps; DROP TABLE job_runs; DROP TABLE job_env; DROP TABLE job_variables; DROP TABLE job_steps; DROP TABLE jobs; DROP TABLE meta; PRAGMA user_version = 1;")
             .unwrap();
         let mut store = SqliteStore::open(&root).unwrap();
         assert_eq!(
@@ -1028,7 +1116,7 @@ mod tests {
         drop(store);
         Connection::open(&index)
             .unwrap()
-            .batch("PRAGMA user_version = 3;")
+            .batch("PRAGMA user_version = 4;")
             .unwrap();
         assert!(SqliteStore::open(&root).is_err());
         fs::remove_dir_all(&root).unwrap();

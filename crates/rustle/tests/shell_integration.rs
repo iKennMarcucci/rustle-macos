@@ -138,6 +138,7 @@ impl Shell {
             cwd: home,
             env,
             env_remove,
+            clear_env: false,
             size: PtySize {
                 cols: 300,
                 rows: 30,

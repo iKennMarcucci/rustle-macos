@@ -7,11 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustle_pty::{
-    Capture, PtyCallbacks, PtyHandle, PtySize, SpawnSpec, capture, home_dir, login_argv0,
-    process_alive, user_shell,
+    Capture, GroupSignal, PtyCallbacks, PtyHandle, PtySize, SpawnSpec, capture, group_alive,
+    home_dir, login_argv0, process_alive, user_shell,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const SIGTERM: i32 = 15;
 
 struct Session {
     handle: PtyHandle,
@@ -57,6 +58,22 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 fn spawn(program: &str, args: &[&str], pty: PtySize) -> Session {
+    spawn_with(
+        program,
+        args,
+        pty,
+        vec![("TERM".into(), "xterm-256color".into())],
+        false,
+    )
+}
+
+fn spawn_with(
+    program: &str,
+    args: &[&str],
+    pty: PtySize,
+    env: Vec<(String, String)>,
+    clear_env: bool,
+) -> Session {
     let output = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&output);
     let (closed_tx, closed) = mpsc::channel();
@@ -66,8 +83,9 @@ fn spawn(program: &str, args: &[&str], pty: PtySize) -> Session {
         argv0: None,
         args: args.iter().map(|arg| arg.to_string()).collect(),
         cwd: home_dir(),
-        env: vec![("TERM".into(), "xterm-256color".into())],
+        env,
         env_remove: vec![],
+        clear_env,
         size: pty,
     };
     let callbacks = PtyCallbacks {
@@ -256,4 +274,71 @@ fn timeouts_kill_the_whole_group_and_long_output_is_cut() {
     let (output, elapsed) = captured(&["/usr/bin/yes"], Duration::from_secs(5), 4096);
     assert_eq!(output.unwrap().len(), 4096);
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+fn ticks(text: &str) -> usize {
+    text.matches("tick").count()
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn group_signals_pause_resume_and_stop_every_member() {
+    let script = "sleep 30 & echo child=$!; while :; do echo tick; sleep 0.05; done";
+    let session = spawn("/bin/sh", &["-c", script], size(80, 24));
+    session.wait_for("tick\r\ntick");
+    let text = session.text();
+    let child: i32 = text
+        .split("child=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|pid| pid.parse().ok())
+        .expect("no child pid");
+    session.handle.signal(GroupSignal::Suspend).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let paused = ticks(&session.text());
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        ticks(&session.text()),
+        paused,
+        "output went on while paused"
+    );
+    let state = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &child.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&state.stdout)
+            .trim_start()
+            .starts_with('T')
+    );
+    session.handle.signal(GroupSignal::Continue).unwrap();
+    wait_until(|| ticks(&session.text()) > paused + 2, "ticks after resume");
+    session.handle.signal(GroupSignal::Terminate).unwrap();
+    session.handle.signal(GroupSignal::Continue).unwrap();
+    assert_eq!(session.exit_code(), 128 + SIGTERM);
+    wait_until(|| !process_alive(child), "the background child to end");
+    wait_until(|| !group_alive(session.handle.pid()), "the group to empty");
+    session.handle.signal(GroupSignal::Kill).unwrap();
+}
+
+#[test]
+fn a_cleared_environment_holds_only_what_the_spec_gives() {
+    let session = spawn_with(
+        "/usr/bin/env",
+        &[],
+        size(80, 24),
+        vec![("ONLY_THIS".into(), "yes".into())],
+        true,
+    );
+    assert_eq!(session.exit_code(), 0);
+    session.closed.recv_timeout(TIMEOUT).unwrap();
+    let text = session.text();
+    assert_eq!(text.trim(), "ONLY_THIS=yes", "{text:?}");
 }

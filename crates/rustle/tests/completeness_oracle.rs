@@ -82,6 +82,7 @@ fn complete_in(program: &str, text: &str, home: &Path) -> bool {
             env_remove: ["ZDOTDIR", "PROMPT_COMMAND", "BASH_ENV", "ENV"]
                 .map(String::from)
                 .to_vec(),
+            clear_env: false,
             size: PtySize {
                 cols: 200,
                 rows: 40,

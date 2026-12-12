@@ -3,6 +3,8 @@ mod aliases;
 mod chrome;
 mod fonts;
 mod gallery;
+#[expect(dead_code)]
+mod jobs;
 mod purge;
 mod recorder;
 mod terminal;
@@ -80,6 +82,9 @@ fn starts_in_background() -> bool {
 fn main() {
     if std::env::args().skip(1).any(|arg| arg == purge::FLAG) {
         std::process::exit(purge::run_cli());
+    }
+    if std::env::args().nth(1).as_deref() == Some(jobs::environment::PRINT_ENV_FLAG) {
+        std::process::exit(jobs::environment::print_env());
     }
     application().run(|cx: &mut App| {
         cx.set_reduce_motion(MacSystemPreferences.reduce_motion());

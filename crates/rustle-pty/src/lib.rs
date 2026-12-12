@@ -34,7 +34,17 @@ pub struct SpawnSpec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
+    pub clear_env: bool,
     pub size: PtySize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSignal {
+    Suspend,
+    Continue,
+    Terminate,
+    Kill,
+    Hangup,
 }
 
 pub type OutputCallback = Box<dyn FnMut(&[u8], &PtyWriter) + Send>;
@@ -188,8 +198,30 @@ impl PtyHandle {
 
     /// Sends SIGHUP to the program's process group unless it has already exited.
     pub fn hangup(&self) {
-        if !self.has_exited() {
-            let _ = sys::signal_group(self.pid, libc::SIGHUP);
+        let _ = self.signal(GroupSignal::Hangup);
+    }
+
+    /// Sends a signal to every process of the program's group while the program is alive.
+    ///
+    /// # Arguments
+    /// * `signal` - Which signal: SIGSTOP, SIGCONT, SIGTERM, SIGKILL or SIGHUP.
+    ///
+    /// # Errors
+    /// Returns the OS error from `killpg`; a group that is already gone is not an error.
+    pub fn signal(&self, signal: GroupSignal) -> io::Result<()> {
+        if self.has_exited() {
+            return Ok(());
+        }
+        let number = match signal {
+            GroupSignal::Suspend => libc::SIGSTOP,
+            GroupSignal::Continue => libc::SIGCONT,
+            GroupSignal::Terminate => libc::SIGTERM,
+            GroupSignal::Kill => libc::SIGKILL,
+            GroupSignal::Hangup => libc::SIGHUP,
+        };
+        match sys::signal_group(self.pid, number) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+            other => other,
         }
     }
 }
@@ -217,6 +249,9 @@ fn build_command(spec: &SpawnSpec, slave: OwnedFd) -> io::Result<Command> {
         command.arg0(argv0);
     }
     command.args(&spec.args).current_dir(&spec.cwd);
+    if spec.clear_env {
+        command.env_clear();
+    }
     for key in &spec.env_remove {
         command.env_remove(key);
     }
@@ -283,6 +318,17 @@ pub fn login_argv0(shell: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sh".to_string());
     format!("-{name}")
+}
+
+/// Tells whether a process group still has a member.
+///
+/// # Arguments
+/// * `group` - The process group id.
+///
+/// # Returns
+/// True when `killpg(group, 0)` finds a process.
+pub fn group_alive(group: i32) -> bool {
+    sys::signal_group(group, 0).is_ok()
 }
 
 /// Tells whether a process id still refers to a live process.

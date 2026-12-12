@@ -17,6 +17,7 @@ use rustle_core::metrics::terminal_font;
 use rustle_ui::input as text_input;
 
 pub(crate) use blocks::display_path;
+pub(crate) use pane::{LOCALE_VARIABLES, REMOVED_ENV, default_locale};
 pub use pane::{PaneEvent, PaneStatus, TerminalPane};
 pub use shell::{state_root, state_root_in};
 

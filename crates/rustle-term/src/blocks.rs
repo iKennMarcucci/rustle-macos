@@ -246,6 +246,23 @@ impl BlockEngine {
         true
     }
 
+    /// Starts another process-lifetime block once the previous one finished.
+    ///
+    /// # Arguments
+    /// * `title` - The block header.
+    /// * `cwd` - The folder shown with it.
+    ///
+    /// # Returns
+    /// False when a block is still running.
+    pub fn begin_process(&mut self, title: &str, cwd: &str) -> bool {
+        if self.phase != Phase::Idle {
+            return false;
+        }
+        self.cwd = cwd.to_string();
+        self.begin(BlockKind::Process, title.to_string());
+        true
+    }
+
     /// Finishes the running block when the program's output ends.
     ///
     /// # Arguments

@@ -64,7 +64,7 @@ const INITIAL_GRID: GridSize = GridSize {
     cell_width: 8,
     cell_height: 16,
 };
-const REMOVED_ENV: [&str; 11] = [
+pub(crate) const REMOVED_ENV: [&str; 11] = [
     "COLUMNS",
     "LINES",
     "TERM_SESSION_ID",
@@ -77,7 +77,7 @@ const REMOVED_ENV: [&str; 11] = [
     "VTE_VERSION",
     "WINDOWID",
 ];
-const LOCALE_VARIABLES: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
+pub(crate) const LOCALE_VARIABLES: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
 const EOF: u8 = 0x04;
 const SEARCH_ROWS: usize = 8;
 const SEARCH_MAX_WIDTH: f32 = 720.0;
@@ -256,7 +256,7 @@ pub fn palette(theme: &Theme) -> Palette {
 ///
 /// # Returns
 /// `<region locale>.UTF-8` when the system has it, else `en_US.UTF-8`.
-fn default_locale() -> String {
+pub(crate) fn default_locale() -> String {
     MacSystemPreferences
         .locale_identifier()
         .map(|identifier| format!("{identifier}.UTF-8"))
@@ -845,6 +845,7 @@ impl TerminalPane {
             cwd,
             env,
             env_remove: REMOVED_ENV.iter().map(|name| name.to_string()).collect(),
+            clear_env: false,
             size: pty_size(size),
         };
         self.integrate(&mut spec);
