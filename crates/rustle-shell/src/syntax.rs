@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::ShellKind;
 use crate::metadata::ShellMetadata;
 
-const RESERVED: &[&str] = &[
+pub const RESERVED_WORDS: &[&str] = &[
     "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
     "done", "in", "function", "time", "{", "}", "!", "[[", "coproc",
 ];
@@ -719,7 +719,7 @@ impl Lexer<'_> {
         }
         let name = word.literal.clone().unwrap_or_default();
         let bare = self.bare(&word).is_some();
-        let reserved = bare && RESERVED.contains(&name.as_str());
+        let reserved = bare && RESERVED_WORDS.contains(&name.as_str());
         let command = matches!(self.next, Next::Command | Next::Precommand);
         if command
             && self.frames.last() == Some(&Frame::Block("for"))

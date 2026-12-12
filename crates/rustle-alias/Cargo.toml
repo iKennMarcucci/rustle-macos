@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustle-shell.workspace = true
 
 [lints]
 workspace = true
